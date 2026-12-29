@@ -72,4 +72,4 @@ Thanks to [@JPedroBorges](https://github.com/JPedroBorges) for the reset time op
 
 ## License
 
-MIT
+[MIT](LICENSE)
