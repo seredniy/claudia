@@ -130,26 +130,30 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
 
     private fun updateUI(data: UsageData) {
         // Get percentage based on display mode.
-        val (percentage, timeRemaining, label) = when (settings.displayMode) {
+        val (percentage, resetTime, label) = when (settings.displayMode) {
             AnthropicSettingsState.UsageDisplayMode.FIVE_HOUR -> {
                 Triple(
                     data.fiveHourUtilization.toInt().coerceIn(0, 100),
-                    data.fiveHourTimeRemaining,
+                    if (settings.resetTimeDisplayMode == AnthropicSettingsState.ResetTimeDisplayMode.RESET_TIME) {
+                        data.formattedFiveHourResetsAt
+                    } else {
+                        data.fiveHourTimeRemaining
+                    },
                     "5h"
                 )
             }
             AnthropicSettingsState.UsageDisplayMode.SEVEN_DAY -> {
                 Triple(
                     data.sevenDayUtilization.toInt().coerceIn(0, 100),
-                    null,  // No time remaining for 7-day.
+                    null,  // No reset time for 7-day.
                     "7d"
                 )
             }
         }
 
-        // Format: "5h: 35% • 2h 15m" or "7d: 12%".
-        val text = if (timeRemaining != null) {
-            "$label: $percentage% • $timeRemaining"
+        // Format: "5h: 35% • 2h 15m" / "5h: 35% • 3:15 PM" / "7d: 12%".
+        val text = if (resetTime != null) {
+            "$label: $percentage% • $resetTime"
         } else {
             "$label: $percentage%"
         }
@@ -202,6 +206,7 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
             </table>"""
         }
 
+        val fiveHourResetInfo = data.formattedFiveHourResetsAt?.let { "Resets $it" } ?: ""
         val sevenDayResetInfo = data.formattedSevenDayResetsAt?.let { "Resets $it" } ?: ""
 
         val breakdownHtml = if (data.breakdown.isNotEmpty()) {
@@ -227,6 +232,7 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
             <br/><br/>
             <b>5-Hour Limit</b>
             ${progressBar(data.fiveHourUtilization, data.fiveHourTimeRemaining)}
+            ${if (fiveHourResetInfo.isNotEmpty()) "<span style='font-size:small'>$fiveHourResetInfo</span>" else ""}
             <br/>
             <b>7-Day Limit</b>
             ${progressBar(data.sevenDayUtilization)}
