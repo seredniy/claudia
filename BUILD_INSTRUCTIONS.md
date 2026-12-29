@@ -1,84 +1,41 @@
 # Build Instructions
 
-## Prerequisites
-
-### Java Development Kit (JDK) 21
-
-The plugin requires JDK 21 to build.
-
-**Windows:**
-Download from [Adoptium](https://adoptium.net/temurin/releases/?version=21)
-
-**macOS:**
-```bash
-brew install openjdk@21
-```
-
-**Linux (Ubuntu/Debian):**
-```bash
-sudo apt install openjdk-21-jdk
-```
-
-Verify installation:
-```bash
-java -version
-```
-
-## Building
+JDK 21 or later is required to run Gradle. The JDK 21 toolchain for compilation is downloaded automatically.
 
 ```bash
-# Clean build
-./gradlew clean build
-
-# Windows
-gradlew.bat clean build
+./gradlew test buildPlugin
 ```
 
-Output: `build/distributions/claudia-1.0.1.zip`
+The plugin is saved to `build/distributions/claudia-<version>.zip`. Install it with `Settings` → `Plugins` → ⚙️ → `Install Plugin from Disk...`
 
-## Development
+On Windows use `gradlew.bat`.
 
-Run PhpStorm with the plugin:
-```bash
-./gradlew runIde
-```
-
-## Gradle Tasks
+## Tasks
 
 | Task | Description |
 |------|-------------|
-| `build` | Build the plugin |
-| `clean` | Clean build artifacts |
-| `runIde` | Run PhpStorm with plugin |
-| `buildPlugin` | Build distribution ZIP |
+| `test` | Unit tests and tests in a headless IDE |
+| `buildPlugin` | Build the ZIP |
+| `runIde` | Run PhpStorm with the plugin |
+| `verifyPlugin` | Check compatibility with 2024.2, 2025.3 and 2026.3 |
 
-## Installing
+`verifyPlugin` downloads the IDEs. To check an installed one instead:
 
-1. Build: `./gradlew build`
-2. In PhpStorm: `Settings` → `Plugins` → ⚙️ → `Install Plugin from Disk...`
-3. Select `build/distributions/claudia-1.0.1.zip`
-4. Restart PhpStorm
-
-## Configuration
-
-After installation:
-1. `Settings` → `Tools` → `Anthropic API Settings`
-2. Enter your Anthropic API key
-3. Test connection
-
-## Troubleshooting
-
-**JAVA_HOME not set:**
 ```bash
-export JAVA_HOME=/path/to/jdk-21
+./gradlew verifyPlugin -PverifyIde="$HOME/Applications/PhpStorm.app"
 ```
 
-**Dependency issues:**
+## No JDK installed
+
+Use the one bundled with the IDE, for example on macOS:
+
 ```bash
-./gradlew build --refresh-dependencies
+export JAVA_HOME="$HOME/Applications/PhpStorm.app/Contents/jbr/Contents/Home"
 ```
 
-**Cache issues:**
-```bash
-./gradlew clean build --no-configuration-cache
-```
+## Release
+
+1. Update `pluginVersion` in `gradle.properties` and the change notes in `plugin.xml`.
+2. Merge to `master`, then build from it, so the published code is always in the repository.
+3. Run `test` and `verifyPlugin`, install the ZIP and check `idea.log`.
+4. Upload the ZIP to [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/29889-claudia).
