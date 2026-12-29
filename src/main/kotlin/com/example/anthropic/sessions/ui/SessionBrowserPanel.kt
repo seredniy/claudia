@@ -305,7 +305,7 @@ class SessionBrowserPanel(private val project: Project, private val parentDispos
                             descriptor.title = "Select Claude Sessions Directory"
                             descriptor.description = "Select a directory containing sessions-index.json"
 
-                            val initialDir = SessionService.getClaudeProjectsDir()
+                            val initialDir = service.getClaudeProjectsDir()
                             val virtualFile = com.intellij.openapi.vfs.LocalFileSystem.getInstance()
                                 .findFileByNioFile(initialDir)
 

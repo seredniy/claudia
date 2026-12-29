@@ -7,7 +7,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.logging.HttpLoggingInterceptor
 import java.util.concurrent.TimeUnit
 
 /**
@@ -18,30 +17,26 @@ import java.util.concurrent.TimeUnit
  * https://github.com/jarrodwatts/claude-hud/blob/main/src/usage-api.ts
  */
 class ClaudeOAuthApiClient(
-    private val accessToken: String
+    private val accessToken: String,
+    private val host: String = OAUTH_API_HOST
 ) {
-    private val client: OkHttpClient
     private val gson = Gson()
 
     companion object {
-        private const val OAUTH_API_HOST = "https://api.anthropic.com"
+        const val OAUTH_API_HOST = "https://api.anthropic.com"
         private const val USAGE_ENDPOINT = "/api/oauth/usage"
         private const val ANTHROPIC_BETA_HEADER = "oauth-2025-04-20"
         private const val USER_AGENT = "claude-usage-plugin/1.0"
         private const val TIMEOUT_MS = 5000L
-    }
 
-    init {
-        val loggingInterceptor = HttpLoggingInterceptor().apply {
-            level = HttpLoggingInterceptor.Level.BASIC
+        // Shared, because a client owns a connection pool and threads.
+        private val client: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .readTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .writeTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .build()
         }
-
-        client = OkHttpClient.Builder()
-            .addInterceptor(loggingInterceptor)
-            .connectTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .readTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .writeTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .build()
     }
 
     /**
@@ -51,7 +46,7 @@ class ClaudeOAuthApiClient(
         return retryWithExponentialBackoff {
             withContext(Dispatchers.IO) {
                 try {
-                    val url = "$OAUTH_API_HOST$USAGE_ENDPOINT"
+                    val url = "$host$USAGE_ENDPOINT"
 
                     val httpRequest = Request.Builder()
                         .url(url)
@@ -107,9 +102,9 @@ class ClaudeOAuthApiClient(
                 return result
             }
 
-            // Don't retry on auth errors.
+            // Don't retry on auth errors and rate limits, it only makes them worse.
             val exception = result.exceptionOrNull()
-            if (exception is ClaudeApiException && exception.isUnauthorized) {
+            if (exception is ClaudeApiException && (exception.isUnauthorized || exception.isRateLimited)) {
                 return result
             }
 

@@ -54,6 +54,9 @@ object SessionJsonlScanner {
             var firstPrompt: String? = null
             var createdTimestamp: String? = null
             var messageCount = 0
+            var customTitle: String? = null
+            var aiTitle: String? = null
+            var summary: String? = null
 
             BufferedReader(InputStreamReader(Files.newInputStream(file), Charsets.UTF_8)).use { reader ->
                 reader.lineSequence().forEach { line ->
@@ -71,7 +74,7 @@ object SessionJsonlScanner {
                                     if (firstUserMessage == null) {
                                         firstUserMessage = parsed
                                     }
-                                    if (firstPrompt == null) {
+                                    if (firstPrompt == null && parsed.boolean("isMeta") != true) {
                                         val text = extractPromptText(parsed.getAsJsonObject("message"))
                                         if (!text.isNullOrBlank()) {
                                             firstPrompt = text
@@ -81,6 +84,10 @@ object SessionJsonlScanner {
                             }
                         }
                         "assistant", "message" -> messageCount++
+                        // Titles are rewritten as the session goes on, the last one is current.
+                        "custom-title" -> customTitle = readString(line, "customTitle") ?: customTitle
+                        "ai-title" -> aiTitle = readString(line, "aiTitle") ?: aiTitle
+                        "summary" -> summary = readString(line, "summary") ?: summary
                         "file-history-snapshot" -> {
                             if (createdTimestamp == null) {
                                 createdTimestamp = timestampRegex.find(line)?.groupValues?.getOrNull(1)
@@ -90,14 +97,14 @@ object SessionJsonlScanner {
                 }
             }
 
-            val isSidechain = firstUserMessage?.get("isSidechain")?.asBoolean ?: false
-            val gitBranch = firstUserMessage?.get("gitBranch")?.asString
-            val cwd = firstUserMessage?.get("cwd")?.asString
-            val userTimestamp = firstUserMessage?.get("timestamp")?.asString
+            val isSidechain = firstUserMessage?.boolean("isSidechain") ?: false
+            val gitBranch = firstUserMessage?.string("gitBranch")
+            val cwd = firstUserMessage?.string("cwd")
+            val userTimestamp = firstUserMessage?.string("timestamp")
 
             return SessionEntry(
                 sessionId = sessionId,
-                summary = null,
+                summary = customTitle ?: aiTitle ?: summary,
                 firstPrompt = firstPrompt,
                 messageCount = messageCount,
                 created = userTimestamp ?: createdTimestamp ?: mtime.toString(),
@@ -112,6 +119,18 @@ object SessionJsonlScanner {
             return null
         }
     }
+
+    private fun readString(line: String, key: String): String? = try {
+        gson.fromJson(line, JsonObject::class.java).string(key)
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun JsonObject.string(key: String): String? =
+        get(key)?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it.isNotBlank() }
+
+    private fun JsonObject.boolean(key: String): Boolean? =
+        get(key)?.takeIf { it.isJsonPrimitive }?.asBoolean
 
     /**
      * Internal Claude Code tags that appear as user messages but aren't real prompts.

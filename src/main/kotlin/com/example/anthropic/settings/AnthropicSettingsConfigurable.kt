@@ -5,6 +5,7 @@ import com.example.anthropic.statusbar.AnthropicUsageWidgetFactory
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.service
 import com.intellij.openapi.options.Configurable
+import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.wm.impl.status.widget.StatusBarWidgetsManager
 import com.intellij.openapi.wm.ToolWindowManager
@@ -28,11 +29,14 @@ class AnthropicSettingsConfigurable : Configurable {
         return c.enableSessionBrowser != settings.enableSessionBrowser ||
                c.enableUsageBar != settings.enableUsageBar ||
                c.enableSendToClaude != settings.enableSendToClaude ||
+               c.enableMemoryViewer != settings.enableMemoryViewer ||
                c.useManualToken != settings.useManualToken ||
                c.accessToken != settings.getSecureAccessToken() ||
                c.refreshInterval != settings.refreshIntervalMinutes ||
                c.showNotifications != settings.showNotifications ||
-               c.notifyAtPercentage != settings.notifyAtPercentage
+               c.notifyAtPercentage != settings.notifyAtPercentage ||
+               c.resetTimeDisplayMode != settings.resetTimeDisplayMode ||
+               c.timeBasedColoring != settings.timeBasedColoring
     }
 
     override fun apply() {
@@ -43,11 +47,13 @@ class AnthropicSettingsConfigurable : Configurable {
         val oldAccessToken = settings.getSecureAccessToken()
         val oldEnableUsageBar = settings.enableUsageBar
         val oldEnableSessionBrowser = settings.enableSessionBrowser
+        val oldEnableMemoryViewer = settings.enableMemoryViewer
 
         // Save feature toggles.
         settings.enableSessionBrowser = c.enableSessionBrowser
         settings.enableUsageBar = c.enableUsageBar
         settings.enableSendToClaude = c.enableSendToClaude
+        settings.enableMemoryViewer = c.enableMemoryViewer
 
         // Save credential settings.
         settings.useManualToken = c.useManualToken
@@ -57,31 +63,15 @@ class AnthropicSettingsConfigurable : Configurable {
         settings.refreshIntervalMinutes = c.refreshInterval
         settings.showNotifications = c.showNotifications
         settings.notifyAtPercentage = c.notifyAtPercentage
+        settings.resetTimeDisplayMode = c.resetTimeDisplayMode
+        settings.timeBasedColoring = c.timeBasedColoring
 
-        // Handle Usage Bar toggle change.
-        val usageBarToggleChanged = oldEnableUsageBar != c.enableUsageBar
-        val credentialsChanged = oldUseManualToken != c.useManualToken ||
-                oldAccessToken != c.accessToken
-
-        if (usageBarToggleChanged || credentialsChanged) {
-            val usageService = service<AnthropicUsageService>()
-            if (c.enableUsageBar) {
-                usageService.restartTracking()
-            } else {
-                usageService.stopTracking()
-            }
-        }
+        // Also redraws the widgets with the new display settings.
+        service<AnthropicUsageService>().sync()
 
         // Update status bar widget visibility across all open projects.
-        if (usageBarToggleChanged) {
-            ApplicationManager.getApplication().invokeLater {
-                for (project in ProjectManager.getInstance().openProjects) {
-                    if (!project.isDisposed) {
-                        project.getService(StatusBarWidgetsManager::class.java)
-                            .updateWidget(AnthropicUsageWidgetFactory::class.java)
-                    }
-                }
-            }
+        if (oldEnableUsageBar != c.enableUsageBar || oldUseManualToken != c.useManualToken || oldAccessToken != c.accessToken) {
+            ProjectManager.getInstance().openProjects.forEach(::updateUsageWidget)
         }
 
         // Update Session Browser tool window availability across all open projects.
@@ -92,6 +82,15 @@ class AnthropicSettingsConfigurable : Configurable {
                 toolWindow?.isAvailable = c.enableSessionBrowser
             }
         }
+
+        // Update Memory Viewer tool window availability across all open projects.
+        if (oldEnableMemoryViewer != c.enableMemoryViewer) {
+            for (project in ProjectManager.getInstance().openProjects) {
+                val toolWindow = ToolWindowManager.getInstance(project)
+                    .getToolWindow("Claude Memory")
+                toolWindow?.isAvailable = c.enableMemoryViewer
+            }
+        }
     }
 
     override fun reset() {
@@ -100,14 +99,24 @@ class AnthropicSettingsConfigurable : Configurable {
         c.enableSessionBrowser = settings.enableSessionBrowser
         c.enableUsageBar = settings.enableUsageBar
         c.enableSendToClaude = settings.enableSendToClaude
+        c.enableMemoryViewer = settings.enableMemoryViewer
         c.useManualToken = settings.useManualToken
         c.accessToken = settings.getSecureAccessToken()
         c.refreshInterval = settings.refreshIntervalMinutes
         c.showNotifications = settings.showNotifications
         c.notifyAtPercentage = settings.notifyAtPercentage
+        c.resetTimeDisplayMode = settings.resetTimeDisplayMode
+        c.timeBasedColoring = settings.timeBasedColoring
     }
 
     override fun disposeUIResources() {
         component = null
     }
+}
+
+internal fun updateUsageWidget(project: Project) {
+    ApplicationManager.getApplication().invokeLater({
+        project.getService(StatusBarWidgetsManager::class.java)
+            .updateWidget(AnthropicUsageWidgetFactory::class.java)
+    }, project.disposed)
 }

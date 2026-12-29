@@ -21,11 +21,14 @@ class AnthropicSettingsState : PersistentStateComponent<AnthropicSettingsState.S
         var enableSessionBrowser: Boolean = true,
         var enableUsageBar: Boolean = true,
         var enableSendToClaude: Boolean = true,
-        var refreshIntervalMinutes: Int = 5,
+        var enableMemoryViewer: Boolean = true,
+        var refreshIntervalMinutes: Int = 10,
         var showNotifications: Boolean = true,
         var notifyAtPercentage: Int = 90,
         var useManualToken: Boolean = false,  // false = auto-discovery, true = manual token
-        var displayMode: UsageDisplayMode = UsageDisplayMode.FIVE_HOUR  // Which limit to show in status bar
+        var displayMode: UsageDisplayMode = UsageDisplayMode.FIVE_HOUR,  // Which limit to show in status bar
+        var resetTimeDisplayMode: ResetTimeDisplayMode = ResetTimeDisplayMode.TIME_REMAINING,
+        var timeBasedColoring: Boolean = false
     )
 
     /**
@@ -34,6 +37,14 @@ class AnthropicSettingsState : PersistentStateComponent<AnthropicSettingsState.S
     enum class UsageDisplayMode {
         FIVE_HOUR,
         SEVEN_DAY
+    }
+
+    /**
+     * Whether to show time remaining or absolute reset clock time in the status bar.
+     */
+    enum class ResetTimeDisplayMode {
+        TIME_REMAINING,
+        RESET_TIME
     }
 
     override fun getState(): State = myState
@@ -59,6 +70,12 @@ class AnthropicSettingsState : PersistentStateComponent<AnthropicSettingsState.S
         get() = myState.enableSendToClaude
         set(value) {
             myState.enableSendToClaude = value
+        }
+
+    var enableMemoryViewer: Boolean
+        get() = myState.enableMemoryViewer
+        set(value) {
+            myState.enableMemoryViewer = value
         }
 
     // Convenience accessors.
@@ -90,6 +107,18 @@ class AnthropicSettingsState : PersistentStateComponent<AnthropicSettingsState.S
         get() = myState.displayMode
         set(value) {
             myState.displayMode = value
+        }
+
+    var resetTimeDisplayMode: ResetTimeDisplayMode
+        get() = myState.resetTimeDisplayMode
+        set(value) {
+            myState.resetTimeDisplayMode = value
+        }
+
+    var timeBasedColoring: Boolean
+        get() = myState.timeBasedColoring
+        set(value) {
+            myState.timeBasedColoring = value
         }
 
     // Secure OAuth access token storage (for manual mode).

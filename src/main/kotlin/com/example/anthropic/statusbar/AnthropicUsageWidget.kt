@@ -9,17 +9,16 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.service
 import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.wm.CustomStatusBarWidget
 import com.intellij.openapi.wm.StatusBar
 import com.intellij.openapi.wm.StatusBarWidget
 import com.intellij.ui.Gray
 import com.intellij.ui.JBColor
 import com.intellij.util.ui.JBUI
-import com.intellij.util.ui.UIUtil
 import java.awt.*
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import java.time.Instant
 import javax.swing.*
 
 class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget, StatusBarWidget.Multiframe {
@@ -32,11 +31,7 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
         setupUI()
         subscribeToUsageUpdates()
 
-        // Load initial data if available.
-        usageService.getCurrentUsage()?.let { data ->
-            currentData = data
-            updateUI(data)
-        }
+        showStatus()
     }
 
     override fun ID() = "com.sercraft.claudia.statusbar.widget"
@@ -97,7 +92,7 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
         // Refresh action.
         val refreshItem = JMenuItem("Refresh")
         refreshItem.addActionListener {
-            usageService.forceRefresh()
+            usageService.forceRefresh(project)
         }
         popup.add(refreshItem)
 
@@ -114,59 +109,70 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
 
     private fun subscribeToUsageUpdates() {
         ApplicationManager.getApplication().messageBus.connect(this)
-            .subscribe(AnthropicUsageService.USAGE_TOPIC, object : UsageUpdateListener {
-                override fun onUsageUpdated(data: UsageData) {
-                    ApplicationManager.getApplication().invokeLater {
-                        currentData = data
-                        updateUI(data)
-                    }
-                }
-
-                override fun onError(error: String) {
-                    ApplicationManager.getApplication().invokeLater {
-                        showError(error)
-                    }
-                }
+            .subscribe(AnthropicUsageService.USAGE_TOPIC, UsageUpdateListener {
+                ApplicationManager.getApplication().invokeLater({ showStatus() }, project.disposed)
             })
+    }
+
+    private fun showStatus() {
+        val status = usageService.getStatus(project)
+        currentData = status.data
+        when {
+            status.data != null -> updateUI(status.data)
+            status.error != null -> showError(status.error)
+            else -> showLoading()
+        }
+    }
+
+    private fun showLoading() {
+        panel.updateUsage(0, "Loading...", JBColor.GREEN)
+        panel.toolTipText = "Claude Usage - Click for details"
     }
 
     private fun updateUI(data: UsageData) {
         // Get percentage based on display mode.
-        val (percentage, timeRemaining, label) = when (settings.displayMode) {
+        val (percentage, resetTime, label) = when (settings.displayMode) {
             AnthropicSettingsState.UsageDisplayMode.FIVE_HOUR -> {
                 Triple(
                     data.fiveHourUtilization.toInt().coerceIn(0, 100),
-                    data.fiveHourTimeRemaining,
+                    if (settings.resetTimeDisplayMode == AnthropicSettingsState.ResetTimeDisplayMode.RESET_TIME) {
+                        data.formattedFiveHourResetsAt
+                    } else {
+                        data.fiveHourTimeRemaining
+                    },
                     "5h"
                 )
             }
             AnthropicSettingsState.UsageDisplayMode.SEVEN_DAY -> {
                 Triple(
                     data.sevenDayUtilization.toInt().coerceIn(0, 100),
-                    null,  // No time remaining for 7-day.
+                    null,  // No reset time for 7-day.
                     "7d"
                 )
             }
         }
 
-        // Format: "5h: 35% • 2h 15m" or "7d: 12%".
-        val text = if (timeRemaining != null) {
-            "$label: $percentage% • $timeRemaining"
+        // Format: "5h: 35% • 2h 15m" / "5h: 35% • 3:15 PM" / "7d: 12%".
+        val text = if (resetTime != null) {
+            "$label: $percentage% • $resetTime"
         } else {
             "$label: $percentage%"
         }
 
-        // Color based on usage percentage.
-        val color = when {
-            percentage >= 90 -> JBColor(Color(200, 50, 50), Color(180, 40, 40))      // Red.
-            percentage >= 75 -> JBColor(Color(255, 165, 0), Color(200, 130, 0))      // Orange.
-            else -> JBColor(Color(50, 150, 50), Color(80, 170, 80))                  // Green.
-        }
+        val isFiveHour = settings.displayMode == AnthropicSettingsState.UsageDisplayMode.FIVE_HOUR
+        val timeProgress = timeProgress(data, isFiveHour)
+        val utilization = if (isFiveHour) data.fiveHourUtilization else data.sevenDayUtilization
 
-        panel.updateUsage(percentage, text, color)
+        panel.updateUsage(percentage, text, UsageColorLogic.getColor(utilization, timeProgress), timeProgress)
         panel.toolTipText = buildTooltip(data)
         panel.isVisible = true
     }
+
+    /** Null unless coloring by pace is enabled and the reset time is known. */
+    private fun timeProgress(data: UsageData, isFiveHour: Boolean): Double? =
+        if (settings.timeBasedColoring) data.calculateTimeProgress(Instant.now(), isFiveHour) else null
+
+    private fun htmlColor(color: Color): String = "#%06x".format(color.rgb and 0xFFFFFF)
 
     private fun showError(error: String) {
         panel.updateUsage(0, "Error", JBColor.RED)
@@ -175,35 +181,36 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
     }
 
     private fun buildTooltip(data: UsageData): String {
-        val isDark = UIUtil.isUnderDarcula()
+        val isDark = !JBColor.isBright()
         val barBg = if (isDark) "#555555" else "#cccccc"
 
-        fun barColor(pct: Double): String = when {
-            pct >= 90 -> if (isDark) "#b42828" else "#c83232"
-            pct >= 75 -> if (isDark) "#c88200" else "#ffa500"
-            else -> if (isDark) "#50aa50" else "#329632"
-        }
-
-        fun progressBar(pct: Double, suffix: String? = null): String {
+        fun progressBar(pct: Double, suffix: String? = null, timeProgress: Double? = null): String {
             val clamped = pct.coerceIn(0.0, 100.0)
             val filled = clamped.toInt()
-            val remaining = 100 - filled
-            val color = barColor(clamped)
-            val pctLabel = String.format("%.1f%%", clamped) + (suffix?.let { " &middot; $it" } ?: "")
-            val filledTextColor = if (isDark) "#eeeeee" else "#ffffff"
-            val bgTextColor = if (isDark) "#dddddd" else "#333333"
-            val cells = if (filled >= 50) {
-                """<td width="$filled%" bgcolor="$color" height="16" align="center"><font size="2" color="$filledTextColor">$pctLabel</font></td>
-                   <td width="$remaining%" bgcolor="$barBg" height="16"></td>"""
-            } else {
-                """<td width="$filled%" bgcolor="$color" height="16"></td>
-                   <td width="$remaining%" bgcolor="$barBg" height="16" align="center"><font size="2" color="$bgTextColor">$pctLabel</font></td>"""
+            val color = htmlColor(UsageColorLogic.getColor(clamped, timeProgress))
+            val label = String.format("%.1f%%", clamped) + (suffix?.let { " &middot; $it" } ?: "")
+            // Swing HTML cannot overlay a line on the bar, so the marker is a narrow cell between its parts.
+            val marker = timeProgress?.toInt()?.coerceIn(0, 99)
+            val barWidth = 250
+            val edges = listOfNotNull(0, filled, marker, 100).distinct().sorted()
+            val parts = edges.zipWithNext()
+            val labelPart = parts.maxBy { (from, to) -> to - from }
+            val cells = parts.joinToString("") { part ->
+                val (from, to) = part
+                val isFilled = to <= filled
+                val textColor = if (isFilled) { if (isDark) "#eeeeee" else "#ffffff" } else { if (isDark) "#dddddd" else "#333333" }
+                val content = if (part == labelPart) """<font size="2" color="$textColor">$label</font>""" else ""
+                val markerCell = if (from == marker) """<td width="2" bgcolor="${htmlColor(TIME_MARKER_COLOR)}" height="16"></td>""" else ""
+                // Pixels, because Swing collapses the marker next to cells with relative widths.
+                val cellWidth = (to - from) * barWidth / 100 - if (from == marker) 2 else 0
+                """$markerCell<td width="$cellWidth" bgcolor="${if (isFilled) color else barBg}" height="16" align="center">$content</td>"""
             }
-            return """<table width="250" cellpadding="0" cellspacing="0" style="margin:2px 0">
+            return """<table width="$barWidth" cellpadding="0" cellspacing="0" style="margin:2px 0">
                 <tr>$cells</tr>
             </table>"""
         }
 
+        val fiveHourResetInfo = data.formattedFiveHourResetsAt?.let { "Resets $it" } ?: ""
         val sevenDayResetInfo = data.formattedSevenDayResetsAt?.let { "Resets $it" } ?: ""
 
         val breakdownHtml = if (data.breakdown.isNotEmpty()) {
@@ -215,7 +222,7 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
             ""
         }
 
-        val minutesAgo = java.time.Duration.between(data.lastUpdated, java.time.Instant.now()).toMinutes()
+        val minutesAgo = java.time.Duration.between(data.lastUpdated, Instant.now()).toMinutes()
         val updatedText = when {
             minutesAgo > 60 -> "Data may be stale"
             minutesAgo < 2 -> "Updated just now"
@@ -228,10 +235,11 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
             <b>Claude Usage</b>
             <br/><br/>
             <b>5-Hour Limit</b>
-            ${progressBar(data.fiveHourUtilization, data.fiveHourTimeRemaining)}
+            ${progressBar(data.fiveHourUtilization, data.fiveHourTimeRemaining, timeProgress(data, isFiveHour = true))}
+            ${if (fiveHourResetInfo.isNotEmpty()) "<span style='font-size:small'>$fiveHourResetInfo</span>" else ""}
             <br/>
             <b>7-Day Limit</b>
-            ${progressBar(data.sevenDayUtilization)}
+            ${progressBar(data.sevenDayUtilization, timeProgress = timeProgress(data, isFiveHour = false))}
             ${if (sevenDayResetInfo.isNotEmpty()) "<span style='font-size:small'>$sevenDayResetInfo</span>" else ""}
             $breakdownHtml
             <br/>
@@ -246,7 +254,7 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
     }
 
     override fun dispose() {
-        Disposer.dispose(this)
+        // The message bus connection is a child disposable and is closed by the platform.
     }
 
     /**
@@ -256,6 +264,7 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
         private var percentage: Int = 0
         private var text: String = "Loading..."
         private var barColor: Color = JBColor.GREEN
+        private var timeProgress: Double? = null
 
         init {
             preferredSize = Dimension(130, 20)
@@ -263,10 +272,11 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
             isOpaque = false
         }
 
-        fun updateUsage(percentage: Int, text: String, color: Color) {
+        fun updateUsage(percentage: Int, text: String, color: Color, timeProgress: Double? = null) {
             this.percentage = percentage
             this.text = text
             this.barColor = color
+            this.timeProgress = timeProgress
             repaint()
         }
 
@@ -284,7 +294,7 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
             val y = insets.top
 
             // Draw background.
-            g2.color = if (UIUtil.isUnderDarcula()) Gray._85 else Gray._200
+            g2.color = if (!JBColor.isBright()) Gray._85 else Gray._200
             g2.fillRoundRect(x, y, width, height, 3, 3)
 
             // Draw filled progress.
@@ -295,11 +305,18 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
             }
 
             // Draw border.
-            g2.color = if (UIUtil.isUnderDarcula()) Gray._70 else Gray._180
+            g2.color = if (!JBColor.isBright()) Gray._70 else Gray._180
             g2.drawRoundRect(x, y, width - 1, height - 1, 3, 3)
 
+            // Draw the elapsed part of the limit window.
+            timeProgress?.let {
+                val lineX = x + (width * it / 100).toInt().coerceIn(0, width - 2)
+                g2.color = TIME_MARKER_COLOR
+                g2.fillRect(lineX, y, 2, height)
+            }
+
             // Draw text centered.
-            g2.color = if (UIUtil.isUnderDarcula()) Gray._220 else Gray._50
+            g2.color = if (!JBColor.isBright()) Gray._220 else Gray._50
             g2.font = JBUI.Fonts.toolbarSmallComboBoxFont()
 
             val fontMetrics = g2.fontMetrics
@@ -312,5 +329,9 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
 
             g2.dispose()
         }
+    }
+
+    private companion object {
+        val TIME_MARKER_COLOR = JBColor(Color(128, 0, 128), Color(180, 80, 255))
     }
 }

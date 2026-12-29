@@ -1,8 +1,14 @@
 package com.example.anthropic.settings
 
+import com.example.anthropic.ClaudeProfile
 import com.example.anthropic.api.AnthropicApiService
+import com.example.anthropic.api.ClaudeApiException
 import com.example.anthropic.api.ClaudeCredentialDiscovery
+import com.example.anthropic.api.CredentialSource
+import com.example.anthropic.api.DiscoveredCredentials
+import com.example.anthropic.services.UsageTracker
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.progress.Task
@@ -24,12 +30,14 @@ class AnthropicSettingsComponent {
     private val enableSessionBrowserCheckbox = JBCheckBox("Session Browser")
     private val enableUsageBarCheckbox = JBCheckBox("Usage Bar")
     private val enableSendToClaudeCheckbox = JBCheckBox("Send to Claude Code")
+    private val enableMemoryViewerCheckbox = JBCheckBox("Memory Viewer")
 
     // Credentials.
     private val useManualTokenCheckbox = JBCheckBox("Use manual access token")
     private val accessTokenField = JBPasswordField()
     private val autoDiscoveryStatusLabel = JBLabel()
     private val checkCredentialsButton = JButton("Check Credentials")
+    private val timeBasedColoringCheckbox = JBCheckBox("Color by pace: compare usage with the elapsed part of the limit window")
 
     // Common fields.
     private val refreshIntervalField = JBTextField()
@@ -38,20 +46,31 @@ class AnthropicSettingsComponent {
     private val testConnectionButton = JButton("Test Connection")
     private val statusLabel = JBLabel()
 
+    // Reset time display mode.
+    private val showTimeRemainingRadio = JRadioButton("Show time remaining (e.g. 2h 15m)")
+    private val showResetTimeRadio = JRadioButton("Show reset time (e.g. 3:15 PM)")
+
     // All controls in the "Usage Bar Settings" section that should be disabled when the toggle is off.
     private val usageBarSettingsControls = mutableListOf<JComponent>()
 
-    private val credentialDiscovery = ClaudeCredentialDiscovery()
+    private val credentialDiscovery = ClaudeCredentialDiscovery(ClaudeProfile.default)
 
     init {
         // Set default values.
-        refreshIntervalField.text = "5"
+        refreshIntervalField.text = "10"
         notifyAtPercentageField.text = "90"
 
         // Feature toggles default to checked.
         enableSessionBrowserCheckbox.isSelected = true
         enableUsageBarCheckbox.isSelected = true
         enableSendToClaudeCheckbox.isSelected = true
+        enableMemoryViewerCheckbox.isSelected = true
+
+        // Group reset time radio buttons.
+        val resetTimeDisplayGroup = ButtonGroup()
+        resetTimeDisplayGroup.add(showTimeRemainingRadio)
+        resetTimeDisplayGroup.add(showResetTimeRadio)
+        showTimeRemainingRadio.isSelected = true
 
         // Access token field enabled state depends on checkbox.
         accessTokenField.isEnabled = false
@@ -76,7 +95,8 @@ class AnthropicSettingsComponent {
         usageBarSettingsControls.addAll(listOf(
             useManualTokenCheckbox, accessTokenField, autoDiscoveryStatusLabel,
             checkCredentialsButton, refreshIntervalField, showNotificationsCheckbox,
-            notifyAtPercentageField, testConnectionButton
+            notifyAtPercentageField, testConnectionButton,
+            showTimeRemainingRadio, showResetTimeRadio, timeBasedColoringCheckbox
         ))
 
         // Build the form.
@@ -86,6 +106,7 @@ class AnthropicSettingsComponent {
             .addComponent(enableSessionBrowserCheckbox)
             .addComponent(enableUsageBarCheckbox)
             .addComponent(enableSendToClaudeCheckbox)
+            .addComponent(enableMemoryViewerCheckbox)
             .addVerticalGap(15)
             .addSeparator()
             .addVerticalGap(10)
@@ -102,10 +123,16 @@ class AnthropicSettingsComponent {
             .addVerticalGap(10)
             .addComponent(JBLabel("<html><b>Settings</b></html>"))
             .addVerticalGap(5)
-            .addLabeledComponent("Refresh interval (minutes):", refreshIntervalField, 1, false)
+            .addLabeledComponent("Refresh interval (minutes, at least ${UsageTracker.MIN_REFRESH_INTERVAL_MINUTES}):", refreshIntervalField, 1, false)
             .addVerticalGap(10)
             .addComponent(showNotificationsCheckbox)
             .addLabeledComponent("Notify at percentage:", notifyAtPercentageField, 1, false)
+            .addVerticalGap(10)
+            .addComponent(JBLabel("Reset time display:"))
+            .addComponent(showTimeRemainingRadio)
+            .addComponent(showResetTimeRadio)
+            .addVerticalGap(5)
+            .addComponent(timeBasedColoringCheckbox)
             .addVerticalGap(15)
             .addComponent(createTestConnectionPanel())
             .addVerticalGap(15)
@@ -145,18 +172,26 @@ class AnthropicSettingsComponent {
     }
 
     private fun checkOAuthCredentials() {
-        val credentials = credentialDiscovery.discoverAccessToken()
+        autoDiscoveryStatusLabel.text = "Checking..."
+        // Reading the Keychain starts a process, keep it off the UI thread.
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val credentials = credentialDiscovery.discoverAccessToken()
+            ApplicationManager.getApplication().invokeLater({ showCredentials(credentials) }, ModalityState.any())
+        }
+    }
+
+    private fun showCredentials(credentials: DiscoveredCredentials?) {
         if (credentials != null) {
             val sourceStr = when (credentials.source) {
-                com.example.anthropic.api.CredentialSource.FILE -> "~/.claude/.credentials.json"
-                com.example.anthropic.api.CredentialSource.KEYCHAIN -> "macOS Keychain"
-                com.example.anthropic.api.CredentialSource.MANUAL -> "manual"
+                CredentialSource.FILE -> ClaudeProfile.default.credentialsFile.toString()
+                CredentialSource.KEYCHAIN -> "macOS Keychain (${ClaudeProfile.default.configDir})"
+                CredentialSource.MANUAL -> "manual"
             }
             val expiredStr = if (credentials.isExpired()) " (EXPIRED)" else ""
             autoDiscoveryStatusLabel.text = "✓ Found in $sourceStr$expiredStr"
             autoDiscoveryStatusLabel.foreground = if (credentials.isExpired()) Color(255, 165, 0) else Color(0, 128, 0)
         } else {
-            autoDiscoveryStatusLabel.text = "✗ No credentials found"
+            autoDiscoveryStatusLabel.text = "✗ No credentials found for ${ClaudeProfile.default.configDir}"
             autoDiscoveryStatusLabel.foreground = Color(255, 0, 0)
         }
     }
@@ -173,7 +208,7 @@ class AnthropicSettingsComponent {
         val instructionsText = """
             <html>
             <h3>Auto-discovery (Recommended)</h3>
-            <p>If you have Claude Code installed and signed in, credentials will be automatically discovered from macOS Keychain.</p>
+            <p>If you have Claude Code installed and signed in, credentials will be discovered automatically. CLAUDE_CONFIG_DIR is respected. To use another account in one project, see Project Account.</p>
             <ol>
               <li>Install <a href='https://claude.ai/download'>Claude Code</a></li>
               <li>Sign in with your Claude account</li>
@@ -217,6 +252,12 @@ class AnthropicSettingsComponent {
             enableSendToClaudeCheckbox.isSelected = value
         }
 
+    var enableMemoryViewer: Boolean
+        get() = enableMemoryViewerCheckbox.isSelected
+        set(value) {
+            enableMemoryViewerCheckbox.isSelected = value
+        }
+
     // Property accessors.
     var useManualToken: Boolean
         get() = useManualTokenCheckbox.isSelected
@@ -233,7 +274,7 @@ class AnthropicSettingsComponent {
         }
 
     var refreshInterval: Int
-        get() = refreshIntervalField.text.toIntOrNull() ?: 5
+        get() = refreshIntervalField.text.toIntOrNull() ?: 10
         set(value) {
             refreshIntervalField.text = value.toString()
         }
@@ -250,6 +291,24 @@ class AnthropicSettingsComponent {
             notifyAtPercentageField.text = value.toString()
         }
 
+    var resetTimeDisplayMode: AnthropicSettingsState.ResetTimeDisplayMode
+        get() = if (showResetTimeRadio.isSelected)
+                    AnthropicSettingsState.ResetTimeDisplayMode.RESET_TIME
+                else
+                    AnthropicSettingsState.ResetTimeDisplayMode.TIME_REMAINING
+        set(value) {
+            if (value == AnthropicSettingsState.ResetTimeDisplayMode.RESET_TIME)
+                showResetTimeRadio.isSelected = true
+            else
+                showTimeRemainingRadio.isSelected = true
+        }
+
+    var timeBasedColoring: Boolean
+        get() = timeBasedColoringCheckbox.isSelected
+        set(value) {
+            timeBasedColoringCheckbox.isSelected = value
+        }
+
     private fun testConnection() {
         // Validate inputs.
         if (useManualToken && accessToken.isNullOrBlank()) {
@@ -257,10 +316,7 @@ class AnthropicSettingsComponent {
             return
         }
 
-        if (!useManualToken && credentialDiscovery.discoverAccessToken() == null) {
-            setStatus("No credentials found. Install Claude Code and sign in.", StatusType.ERROR)
-            return
-        }
+        val manualToken = accessToken.takeIf { useManualToken }
 
         testConnectionButton.isEnabled = false
         setStatus("Testing connection...", StatusType.INFO)
@@ -277,10 +333,11 @@ class AnthropicSettingsComponent {
 
                 val apiService = AnthropicApiService()
 
-                if (useManualToken) {
-                    apiService.initializeWithToken(accessToken!!)
-                } else {
-                    apiService.initializeWithAutoDiscovery()
+                if (manualToken != null) {
+                    apiService.initializeWithToken(manualToken)
+                } else if (!apiService.initializeWithAutoDiscovery(ClaudeProfile.default)) {
+                    errorMessage = "No credentials found. Install Claude Code and sign in."
+                    return
                 }
 
                 val result = runBlocking {
@@ -289,7 +346,8 @@ class AnthropicSettingsComponent {
 
                 success = result.isSuccess
                 if (result.isFailure) {
-                    errorMessage = result.exceptionOrNull()?.message ?: "Unknown error"
+                    val error = result.exceptionOrNull()
+                    errorMessage = (error as? ClaudeApiException)?.getUserMessage() ?: error?.message ?: "Unknown error"
                 }
             }
 

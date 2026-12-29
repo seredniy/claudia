@@ -1,5 +1,6 @@
 package com.example.anthropic.api
 
+import com.example.anthropic.ClaudeProfile
 import com.example.anthropic.api.models.UsageData
 import com.example.anthropic.api.models.toUsageData
 import com.intellij.openapi.diagnostic.logger
@@ -8,29 +9,26 @@ import com.intellij.openapi.diagnostic.logger
  * Service for fetching usage data from Claude OAuth API.
  * Uses api.anthropic.com/api/oauth/usage endpoint.
  */
-class AnthropicApiService {
+class AnthropicApiService(private val host: String = ClaudeOAuthApiClient.OAUTH_API_HOST) {
     private val log = logger<AnthropicApiService>()
-    private val credentialDiscovery = ClaudeCredentialDiscovery()
 
     private var oauthClient: ClaudeOAuthApiClient? = null
-    private var isAutoDiscovered: Boolean = false
 
     /**
      * Initialize with manual OAuth token.
      */
     fun initializeWithToken(accessToken: String) {
         log.info("Initializing with manual OAuth token")
-        this.oauthClient = ClaudeOAuthApiClient(accessToken)
-        this.isAutoDiscovered = false
+        this.oauthClient = ClaudeOAuthApiClient(accessToken, host)
     }
 
     /**
-     * Initialize with auto-discovered credentials.
+     * Initialize with credentials of the given Claude Code profile.
      * Returns true if credentials were found, false otherwise.
      */
-    fun initializeWithAutoDiscovery(): Boolean {
+    fun initializeWithAutoDiscovery(profile: ClaudeProfile): Boolean {
         log.info("Attempting to auto-discover OAuth credentials")
-        val credentials = credentialDiscovery.discoverAccessToken()
+        val credentials = ClaudeCredentialDiscovery(profile).discoverAccessToken()
 
         if (credentials == null) {
             log.info("No OAuth credentials found")
@@ -42,34 +40,8 @@ class AnthropicApiService {
         }
 
         log.info("Found OAuth credentials from ${credentials.source}")
-        this.oauthClient = ClaudeOAuthApiClient(credentials.accessToken)
-        this.isAutoDiscovered = true
+        this.oauthClient = ClaudeOAuthApiClient(credentials.accessToken, host)
         return true
-    }
-
-    fun isInitialized(): Boolean = oauthClient != null
-
-    fun isUsingAutoDiscovery(): Boolean = isAutoDiscovered
-
-    /**
-     * Check if OAuth credentials can be auto-discovered.
-     */
-    fun canAutoDiscoverCredentials(): Boolean {
-        return credentialDiscovery.hasCredentials()
-    }
-
-    /**
-     * Get information about discovered credentials (for UI display).
-     */
-    fun getDiscoveredCredentialsInfo(): String? {
-        val credentials = credentialDiscovery.discoverAccessToken() ?: return null
-        val sourceStr = when (credentials.source) {
-            CredentialSource.FILE -> "~/.claude/.credentials.json"
-            CredentialSource.KEYCHAIN -> "macOS Keychain"
-            CredentialSource.MANUAL -> "manual"
-        }
-        val expiredStr = if (credentials.isExpired()) " (expired)" else ""
-        return "Found in $sourceStr$expiredStr"
     }
 
     suspend fun fetchCurrentUsage(): Result<UsageData> {

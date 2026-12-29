@@ -1,18 +1,19 @@
 package com.example.anthropic.api
 
+import com.example.anthropic.ClaudeProfile
 import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
 import com.intellij.openapi.diagnostic.logger
-import java.io.File
+import java.util.concurrent.TimeUnit
 
 /**
  * Discovers OAuth credentials from Claude Code installations.
  *
  * Credential sources (in priority order):
- * 1. File-based credentials (~/.claude/.credentials.json)
- * 2. macOS Keychain (Claude Code 2.x) - future implementation
+ * 1. macOS Keychain (Claude Code 2.x)
+ * 2. File-based credentials (.credentials.json in the Claude config directory)
  */
-class ClaudeCredentialDiscovery {
+class ClaudeCredentialDiscovery(private val profile: ClaudeProfile) {
     private val log = logger<ClaudeCredentialDiscovery>()
     private val gson = Gson()
 
@@ -37,7 +38,7 @@ class ClaudeCredentialDiscovery {
         // Fall back to file-based credentials
         val fileCredentials = tryFileBasedCredentials()
         if (fileCredentials != null) {
-            log.info("Found credentials in ~/.claude/.credentials.json")
+            log.info("Found credentials in ${profile.credentialsFile}")
             return fileCredentials
         }
 
@@ -50,8 +51,7 @@ class ClaudeCredentialDiscovery {
      */
     private fun tryFileBasedCredentials(): DiscoveredCredentials? {
         return try {
-            val homeDir = System.getProperty("user.home")
-            val credentialsFile = File(homeDir, ".claude/.credentials.json")
+            val credentialsFile = profile.credentialsFile.toFile()
 
             if (!credentialsFile.exists()) {
                 log.debug("Credentials file not found: ${credentialsFile.absolutePath}")
@@ -89,26 +89,26 @@ class ClaudeCredentialDiscovery {
     /**
      * Try to read credentials from macOS Keychain.
      * Uses security command to access Claude Code's keychain entry.
-     * Service name: 'Claude Code-credentials'
+     * The service name depends on the active profile, see [ClaudeProfile.keychainService].
      */
     private fun tryMacOSKeychain(): DiscoveredCredentials? {
         return try {
             val process = ProcessBuilder(
                 "/usr/bin/security",
                 "find-generic-password",
-                "-s", "Claude Code-credentials",
+                "-s", profile.keychainService,
                 "-w"
             )
-                .redirectErrorStream(false)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
                 .start()
 
-            val exitCode = process.waitFor()
-            if (exitCode != 0) {
+            // Read before waiting: a large entry fills the pipe and the process would never exit.
+            val password = process.inputStream.bufferedReader().use { it.readText() }.trim()
+            if (!process.waitFor(5, TimeUnit.SECONDS) || process.exitValue() != 0) {
+                process.destroy()
                 log.debug("Keychain entry not found or access denied")
                 return null
             }
-
-            val password = process.inputStream.bufferedReader().readText().trim()
             if (password.isBlank()) {
                 return null
             }

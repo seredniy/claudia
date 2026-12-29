@@ -1,5 +1,6 @@
 package com.example.anthropic.api.models
 
+import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -43,7 +44,7 @@ data class UsageData(
     val fiveHourTimeRemaining: String?
         get() = fiveHourResetsAt?.let {
             val now = Instant.now()
-            val duration = java.time.Duration.between(now, it)
+            val duration = Duration.between(now, it)
 
             if (duration.isNegative) {
                 "resetting..."
@@ -58,6 +59,16 @@ data class UsageData(
                 }
             }
         }
+
+    /**
+     * Elapsed part of the limit window in percent (0-100), or null when the reset time is unknown.
+     */
+    fun calculateTimeProgress(now: Instant, isFiveHour: Boolean): Double? {
+        val resetsAt = (if (isFiveHour) fiveHourResetsAt else sevenDayResetsAt) ?: return null
+        val window = if (isFiveHour) Duration.ofHours(5) else Duration.ofDays(7)
+        val elapsed = Duration.between(resetsAt.minus(window), now)
+        return (elapsed.toMillis() * 100.0 / window.toMillis()).coerceIn(0.0, 100.0)
+    }
 }
 
 data class ModelUsage(
