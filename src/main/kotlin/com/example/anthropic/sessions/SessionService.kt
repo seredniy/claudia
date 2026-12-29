@@ -1,18 +1,26 @@
 package com.example.anthropic.sessions
 
+import com.example.anthropic.cli.ClaudeCli
+import com.example.anthropic.cli.ClaudeCliException
+import com.example.anthropic.sessions.live.LiveSessionService
 import com.example.anthropic.sessions.model.SessionEntry
 import com.example.anthropic.sessions.parser.SessionIndexParser
 import com.example.anthropic.sessions.parser.SessionJsonlScanner
 import com.example.anthropic.settings.ClaudeProjectSettings
 import com.example.anthropic.terminal.ClaudeCommand
 import com.example.anthropic.terminal.ClaudeTerminal
+import com.intellij.notification.NotificationGroupManager
+import com.intellij.notification.NotificationType
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
+import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.SystemInfo
+import com.intellij.openapi.util.text.StringUtil
 import com.intellij.util.messages.Topic
+import java.io.IOException
 import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.Path
@@ -22,7 +30,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 import kotlin.io.path.exists
 import kotlin.io.path.extension
-import kotlin.io.path.nameWithoutExtension
+import kotlin.io.path.name
 import kotlin.io.path.deleteIfExists
 
 @Service(Service.Level.PROJECT)
@@ -31,9 +39,11 @@ class SessionService(private val project: Project) : Disposable {
     @Volatile
     private var cachedSessions: List<SessionEntry> = emptyList()
     private var watcherThread: Thread? = null
-    private val sessionFileCache = ConcurrentHashMap<String, Pair<FileTime, SessionEntry>>()
+    private val sessionFileCache = ConcurrentHashMap<Path, Pair<FileTime, SessionEntry>>()
 
     companion object {
+        private val ID = Regex("[A-Za-z0-9_-]+")
+
         val SESSIONS_CHANGED_TOPIC = Topic.create(
             "Claude Sessions Changed",
             SessionsChangedListener::class.java
@@ -151,6 +161,7 @@ class SessionService(private val project: Project) : Disposable {
      * Get display name for the current sessions directory.
      */
     fun getSessionsDirectoryDisplayName(): String {
+        if (settings.allProjects) return "All Projects"
         val customDir = settings.customSessionsDirectory
         if (customDir != null) {
             // Extract the last component (encoded project path).
@@ -164,10 +175,17 @@ class SessionService(private val project: Project) : Disposable {
      * Set custom sessions directory and refresh.
      */
     fun setSessionsDirectory(path: String?) {
+        settings.allProjects = false
         settings.customSessionsDirectory = path
         if (path != null) {
             settings.addRecentDirectory(path)
         }
+        reload()
+    }
+
+    fun showAllProjects() {
+        settings.allProjects = true
+        settings.customSessionsDirectory = null
         reload()
     }
 
@@ -227,40 +245,53 @@ class SessionService(private val project: Project) : Disposable {
         startFileWatcher()
     }
 
+    private fun sessionDirectories(): List<Path> {
+        val current = getSessionsDirectory()
+        val projectPath = project.basePath
+        val others = when {
+            settings.allProjects -> listDirectories(getClaudeProjectsDir())
+            settings.customSessionsDirectory != null || projectPath == null -> emptyList()
+            // Sessions started with --worktree are saved next to the ones of the project.
+            else -> listDirectories(getClaudeProjectsDir()).filter { it.name.startsWith("${current.name}--claude-worktrees-") }
+        }
+        return (listOf(current) + others).distinct()
+    }
+
+    private fun listDirectories(parent: Path): List<Path> = list(parent) { Files.isDirectory(it) }
+
+    private fun listSessionFiles(directory: Path): List<Path> =
+        list(directory) { it.extension == "jsonl" && Files.isRegularFile(it) }
+
+    private fun list(directory: Path, filter: (Path) -> Boolean): List<Path> {
+        if (!directory.exists()) return emptyList()
+        return try {
+            Files.list(directory).use { stream -> stream.filter(filter).toList() }
+        } catch (e: IOException) {
+            log.warn("Failed to list $directory: ${e.message}")
+            emptyList()
+        }
+    }
+
     /**
      * Load sessions from disk with incremental caching.
      * Only re-parses .jsonl files whose modification time has changed.
      * Must be called from a background thread.
      */
+    @Synchronized
     private fun loadSessions(): List<SessionEntry> {
-        val sessionsDir = getSessionsDirectory()
-        if (!sessionsDir.exists()) return emptyList()
-
-        // List current .jsonl files.
-        val currentFiles = try {
-            Files.list(sessionsDir).use { stream ->
-                stream.filter { Files.isRegularFile(it) && it.extension == "jsonl" }
-                    .toList()
-            }
-        } catch (e: Exception) {
-            log.warn("Failed to list sessions directory: ${e.message}")
-            return emptyList()
-        }
+        val files = sessionDirectories().flatMap(::listSessionFiles)
 
         // Incremental cache: remove deleted, only re-parse changed files.
-        val currentIds = currentFiles.associateBy { it.nameWithoutExtension }
-        sessionFileCache.keys.retainAll(currentIds.keys)
-
-        for ((id, file) in currentIds) {
+        sessionFileCache.keys.retainAll(files.toSet())
+        files.parallelStream().forEach { file ->
             try {
                 val mtime = Files.getLastModifiedTime(file)
-                val cached = sessionFileCache[id]
-                if (cached == null || cached.first != mtime) {
+                if (sessionFileCache[file]?.first != mtime) {
                     val entry = SessionJsonlScanner.parseSessionFile(file)
                     if (entry != null) {
-                        sessionFileCache[id] = mtime to entry
+                        sessionFileCache[file] = mtime to entry
                     } else {
-                        sessionFileCache.remove(id)
+                        sessionFileCache.remove(file)
                     }
                 }
             } catch (e: Exception) {
@@ -322,14 +353,14 @@ class SessionService(private val project: Project) : Disposable {
      * Resume a session in the IDE terminal.
      */
     fun resumeSession(sessionId: String, projectPath: String? = null) {
-        executeInTerminal("claude --resume $sessionId", projectPath)
+        executeInTerminal("claude --resume ${requireId(sessionId)}", projectPath)
     }
 
     /**
      * Fork a session in the IDE terminal.
      */
     fun forkSession(sessionId: String, projectPath: String? = null) {
-        executeInTerminal("claude --resume $sessionId --fork-session", projectPath)
+        executeInTerminal("claude --resume ${requireId(sessionId)} --fork-session", projectPath)
     }
 
     /**
@@ -343,8 +374,9 @@ class SessionService(private val project: Project) : Disposable {
                 if (fullPath != null) {
                     Path.of(fullPath).deleteIfExists()
                 }
-                removeFromIndex(session.sessionId)
-                sessionFileCache.remove(session.sessionId)
+                if (fullPath != null) {
+                    removeFromIndex(session.sessionId, Path.of(fullPath).resolveSibling("sessions-index.json"))
+                }
                 val sessions = loadSessions()
                 ApplicationManager.getApplication().invokeLater({
                     cachedSessions = sessions
@@ -359,8 +391,7 @@ class SessionService(private val project: Project) : Disposable {
     /**
      * Remove a session entry from sessions-index.json by sessionId.
      */
-    private fun removeFromIndex(sessionId: String) {
-        val indexPath = getSessionsIndexPath()
+    private fun removeFromIndex(sessionId: String, indexPath: Path) {
         if (!indexPath.exists()) return
 
         try {
@@ -378,6 +409,54 @@ class SessionService(private val project: Project) : Disposable {
         } catch (e: Exception) {
             log.warn("Failed to update sessions-index.json: ${e.message}", e)
         }
+    }
+
+    /** Open a background session in the IDE terminal. */
+    fun attach(backgroundId: String) = executeInTerminal("claude attach ${requireId(backgroundId)}")
+
+    /** Show recent output of a background session in the IDE terminal. */
+    fun showLogs(backgroundId: String) = executeInTerminal("claude logs ${requireId(backgroundId)}")
+
+    fun stopBackground(backgroundId: String) =
+        runInBackground("Session was not stopped", listOf("stop", requireId(backgroundId)), ClaudeCli.scratchDirectory)
+
+    /** Remove a background session from the list with its worktree. The conversation is kept. */
+    fun removeBackground(backgroundId: String) =
+        runInBackground("Session was not removed", listOf("rm", requireId(backgroundId)), ClaudeCli.scratchDirectory)
+
+    /** `/rename` is handled by Claude Code itself and does not call the model. */
+    fun rename(session: SessionEntry, name: String) {
+        val directory = Path.of(session.projectPath ?: return)
+        if (!directory.exists()) {
+            notifyError("Session was not renamed", "Its directory does not exist anymore: $directory")
+            return
+        }
+        val arguments = listOf("-p", "/rename ${name.replace(Regex("\\s+"), " ").trim()}", "--resume", requireId(session.sessionId), "--safe-mode")
+        runInBackground("Session was not renamed", arguments, directory)
+    }
+
+    private fun runInBackground(errorTitle: String, arguments: List<String>, directory: Path) {
+        ApplicationManager.getApplication().executeOnPooledThread {
+            try {
+                ClaudeCli.instance.run(projectSettings.profile, arguments, directory)
+            } catch (e: ClaudeCliException) {
+                notifyError(errorTitle, e.message.orEmpty())
+            }
+            service<LiveSessionService>().refresh()
+            refresh()
+        }
+    }
+
+    private fun notifyError(title: String, text: String) {
+        NotificationGroupManager.getInstance().getNotificationGroup("Claude Sessions")
+            .createNotification(title, StringUtil.escapeXmlEntities(text), NotificationType.ERROR)
+            .notify(project)
+    }
+
+    /** Ids come from files and become a part of a shell command. */
+    private fun requireId(id: String): String {
+        require(ID.matches(id)) { "Unexpected session id: $id" }
+        return id
     }
 
     private fun executeInTerminal(command: String, workingDirectory: String? = null) {

@@ -55,4 +55,19 @@ class SessionJsonlScannerTest {
         )
         assertEquals("Fix it", entry?.firstPrompt)
     }
+
+    @Test
+    fun `reads cost and pull request`() {
+        val entry = parse(
+            user,
+            """{"type":"cost-state","totalCostUSD":1.5,"totalLinesAdded":10,"totalLinesRemoved":2}""",
+            """{"type":"cost-state","totalCostUSD":2.25,"totalLinesAdded":12,"totalLinesRemoved":3}""",
+            """{"type":"pr-link","prNumber":8,"prUrl":"https://github.com/o/r/pull/8"}""",
+            """{"type":"pr-link","prNumber":9,"prUrl":"file:///etc/passwd"}"""
+        )
+        assertEquals(2.25, entry?.costUsd)
+        assertEquals(12, entry?.linesAdded)
+        assertEquals(3, entry?.linesRemoved)
+        assertEquals("https://github.com/o/r/pull/8", entry?.pullRequest?.url)
+    }
 }

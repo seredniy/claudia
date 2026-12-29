@@ -34,7 +34,12 @@ data class SessionEntry(
     val isSidechain: Boolean,
 
     @SerializedName("fullPath")
-    val fullPath: String?
+    val fullPath: String?,
+
+    val costUsd: Double? = null,
+    val linesAdded: Int? = null,
+    val linesRemoved: Int? = null,
+    val pullRequest: PullRequest? = null
 ) {
     /**
      * Display title: summary or truncated first prompt or session ID.
@@ -43,6 +48,11 @@ data class SessionEntry(
         get() = summary?.takeIf { it.isNotBlank() }
             ?: firstPrompt?.take(60)?.takeIf { it.isNotBlank() }
             ?: sessionId
+}
+
+data class PullRequest(val number: Int, val url: String) {
+    val label: String
+        get() = "PR #$number"
 }
 
 /**

@@ -1,6 +1,7 @@
 package com.example.anthropic.services
 
 import com.example.anthropic.ClaudeProfile
+import com.example.anthropic.sessions.live.LiveSessionService
 import com.example.anthropic.settings.AnthropicSettingsState
 import com.example.anthropic.settings.ClaudeProjectSettings
 import com.example.anthropic.usage.UsageData
@@ -112,6 +113,7 @@ class AnthropicUsageService : Disposable {
         override suspend fun execute(project: Project) {
             service<AnthropicSettingsState>().removeLegacyToken()
             service<AnthropicUsageService>().sync()
+            service<LiveSessionService>().start()
         }
     }
 

@@ -14,5 +14,12 @@ enum class MemoryCategory(val label: String) {
     USER_RULES("User Rules"),
     PROJECT_MEMORY("Project Memory"),
     PROJECT_RULES("Project Rules"),
-    AUTO_MEMORY("Auto Memory")
+    AUTO_MEMORY("Auto Memory"),
+    USER_SKILLS("User Skills"),
+    PROJECT_SKILLS("Project Skills"),
+    USER_AGENTS("User Agents"),
+    PROJECT_AGENTS("Project Agents"),
+    USER_COMMANDS("User Commands"),
+    PROJECT_COMMANDS("Project Commands"),
+    SETTINGS("Settings and MCP")
 }

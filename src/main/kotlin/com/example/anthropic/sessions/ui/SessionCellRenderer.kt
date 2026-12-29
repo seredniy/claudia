@@ -1,8 +1,11 @@
 package com.example.anthropic.sessions.ui
 
+import com.example.anthropic.sessions.live.LiveSession
+import com.example.anthropic.sessions.live.LiveStatus
 import com.example.anthropic.sessions.model.SessionEntry
 import com.example.anthropic.sessions.model.SessionListItem
 import com.example.anthropic.ClaudiaIcons
+import com.example.anthropic.statusbar.UsageColorLogic
 import com.intellij.ui.JBColor
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
@@ -10,10 +13,14 @@ import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Component
 import java.awt.Font
+import java.awt.Graphics
+import java.awt.Graphics2D
+import java.awt.RenderingHints
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
+import java.util.Locale
 import javax.swing.*
 
 /**
@@ -94,7 +101,7 @@ class SessionCellRenderer(
     ): Component {
         return when (value) {
             is SessionListItem.Header -> renderHeader(value, list)
-            is SessionListItem.Session -> renderSession(value.entry, list, index, isSelected)
+            is SessionListItem.Session -> renderSession(value.entry, value.live, list, index, isSelected)
         }
     }
 
@@ -107,18 +114,22 @@ class SessionCellRenderer(
 
     private fun renderSession(
         value: SessionEntry,
+        live: LiveSession?,
         list: JList<*>,
         index: Int,
         isSelected: Boolean
     ): Component {
         // Title.
         titleLabel.text = value.displayTitle
-        titleLabel.icon = ClaudiaIcons.Sessions
+        titleLabel.icon = live?.let { StatusIcon(it.status) } ?: ClaudiaIcons.Sessions
 
         // Subtitle: branch · msgs · date.
         val parts = mutableListOf<String>()
+        live?.let { parts.add(listOfNotNull(it.status.label, it.waitingFor).joinToString(": ")) }
         value.gitBranch?.takeIf { it.isNotBlank() }?.let { parts.add(it) }
-        parts.add("${value.messageCount} msgs")
+        if (value.messageCount > 0) parts.add("${value.messageCount} msgs")
+        value.costUsd?.takeIf { it >= 0.01 }?.let { parts.add(formatCost(it)) }
+        value.pullRequest?.let { parts.add(it.label) }
         parts.add(formatRelativeDate(value.modified))
         subtitleLabel.text = parts.joinToString("  ·  ")
 
@@ -149,6 +160,8 @@ class SessionCellRenderer(
         private val dateFormatter = DateTimeFormatter.ofPattern("d MMM HH:mm")
             .withZone(ZoneId.systemDefault())
 
+        fun formatCost(usd: Double): String = String.format(Locale.US, "$%.2f", usd)
+
         fun formatRelativeDate(isoDate: String): String {
             return try {
                 val instant = Instant.parse(isoDate)
@@ -166,5 +179,31 @@ class SessionCellRenderer(
                 isoDate.take(10)
             }
         }
+    }
+}
+
+/** Colored dot, hollow for sessions that are not doing anything. */
+private class StatusIcon(private val status: LiveStatus) : Icon {
+    override fun getIconWidth() = JBUI.scale(16)
+    override fun getIconHeight() = JBUI.scale(16)
+
+    override fun paintIcon(c: Component?, g: Graphics, x: Int, y: Int) {
+        val g2 = g.create() as Graphics2D
+        g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+        g2.color = when (status) {
+            LiveStatus.WAITING -> UsageColorLogic.YELLOW
+            LiveStatus.WORKING, LiveStatus.DONE -> UsageColorLogic.GREEN
+            LiveStatus.FAILED -> UsageColorLogic.RED
+            LiveStatus.IDLE, LiveStatus.STOPPED -> JBColor.GRAY
+        }
+        val size = JBUI.scale(8)
+        val left = x + (iconWidth - size) / 2
+        val top = y + (iconHeight - size) / 2
+        if (status == LiveStatus.WAITING || status == LiveStatus.WORKING || status == LiveStatus.FAILED) {
+            g2.fillOval(left, top, size, size)
+        } else {
+            g2.drawOval(left, top, size, size)
+        }
+        g2.dispose()
     }
 }

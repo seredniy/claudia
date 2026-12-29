@@ -82,18 +82,16 @@ class AnthropicSettingsComponent {
             .addComponent(showResetTimeRadio)
             .addVerticalGap(15)
             .addComponent(checkPanel)
-            .addComponent(
-                JBLabel(
-                    "<html>Limits are reported by the installed Claude Code (<code>/usage</code>), which costs no tokens. " +
-                        "The plugin does not read or store your credentials.<br>" +
-                        "To use another account in one project, see Project Account.</html>"
-                ).apply { foreground = JBColor.GRAY }
-            )
+            .addComponent(hint("Limits come from the installed Claude Code (/usage), which costs no tokens."))
+            .addComponent(hint("The plugin does not read or store your credentials."))
+            .addComponent(hint("To use another account in one project, see Project Account."))
             .addComponentFillVertically(JPanel(), 0)
             .panel
     }
 
     private fun sectionLabel(text: String) = JBLabel("<html><b>$text</b></html>")
+
+    private fun hint(text: String) = JBLabel(text).apply { foreground = JBColor.GRAY }
 
     private fun updateUsageBarControls() {
         usageBarControls.forEach { it.isEnabled = enableUsageBarCheckbox.isSelected }

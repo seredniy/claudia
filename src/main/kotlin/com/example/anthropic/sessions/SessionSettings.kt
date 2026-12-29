@@ -22,6 +22,8 @@ class SessionSettings : PersistentStateComponent<SessionSettings.State> {
     data class State(
         // Custom directory path, null means use default (current project).
         var customSessionsDirectory: String? = null,
+        // Show sessions of all projects of the profile.
+        var allProjects: Boolean = false,
         // Recently used directories for quick switching.
         var recentDirectories: MutableList<String> = mutableListOf()
     )
@@ -36,6 +38,12 @@ class SessionSettings : PersistentStateComponent<SessionSettings.State> {
         get() = myState.customSessionsDirectory
         set(value) {
             myState.customSessionsDirectory = value
+        }
+
+    var allProjects: Boolean
+        get() = myState.allProjects
+        set(value) {
+            myState.allProjects = value
         }
 
     val recentDirectories: MutableList<String>

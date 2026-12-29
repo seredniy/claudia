@@ -4,6 +4,7 @@ import com.example.anthropic.ClaudeProfile
 import com.example.anthropic.memory.MemoryService
 import com.example.anthropic.services.AnthropicUsageService
 import com.example.anthropic.sessions.SessionService
+import com.example.anthropic.sessions.live.LiveSessionService
 import com.intellij.openapi.components.service
 import com.intellij.openapi.fileChooser.FileChooser
 import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory
@@ -67,6 +68,7 @@ class ClaudeProjectConfigurable(private val project: Project) : Configurable {
             MemoryService.getInstance(project).reload()
         }
         service<AnthropicUsageService>().sync()
+        service<LiveSessionService>().refresh()
         updateUsageWidget(project)
     }
 

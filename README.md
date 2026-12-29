@@ -1,36 +1,45 @@
 # Claudia
 
-PhpStorm plugin for Claude Code users.
+JetBrains IDE plugin for [Claude Code](https://code.claude.com) users. Independent, not made by Anthropic.
 
 ## Features
 
-### Send to Claude Code
-Right-click any file or folder in Project View → **"Send to Claude"** — instantly adds `@path/to/file` to terminal, ready for Claude Code context.
-
-### API Usage Monitor
-Status bar widget showing Anthropic API token usage with visual progress bar.
-
-- Color-coded: 🟢 < 75% | 🟠 75-90% | 🔴 > 90%
-- Hover for detailed breakdown by model
-- Auto-refresh every 5 minutes
-
-## Installation
-
-1. Build: `./gradlew build`
-2. PhpStorm: `Settings` → `Plugins` → ⚙️ → `Install Plugin from Disk...`
-3. Select `build/distributions/claudia-1.0.1.zip`
+- **Live sessions**: see which Claude Code sessions are working or waiting for you, and get notified.
+- **Session Browser**: search, resume, fork, rename and delete sessions of the project or of all projects.
+- **Delegate to Claude**: start a background task from the selected code, a TODO or files, optionally in a separate git worktree.
+- **Usage Bar**: 5-hour and 7-day plan limits in the status bar.
+- **Memory and Configuration**: memory, rules, skills, agents, commands and settings in one tree.
+- **Send to Claude**: add `@path/to/file` to the terminal from Project View or with `Cmd+Shift+.` / `Ctrl+Alt+.`.
 
 ## Configuration
 
-`Settings` → `Tools` → `Anthropic API Settings`
+`Settings` → `Tools` → `Claudia Settings`
 
-- Enter your [Admin API key](https://console.anthropic.com/settings/admin-keys) (starts with `sk-ant-admin...`)
-- Test connection
+To use another Claude account in one project, choose its config directory (`CLAUDE_CONFIG_DIR`) in `Project Account`.
+
+## How it gets the data
+
+| Data | Source |
+|---|---|
+| Plan limits | `claude -p /usage`, costs no tokens |
+| Live sessions | `claude agents --json --all` |
+| Saved sessions | `projects/` in the Claude config directory |
+
+The plugin does not read or store Claude credentials. The format of saved sessions is internal to Claude Code and may change.
 
 ## Requirements
 
-- PhpStorm 2024.2+
-- JDK 21 (for building)
+- JetBrains IDE 2024.2+
+- Claude Code in `PATH`. Developed with 2.1.358; without `claude agents --json` the live status is not shown.
+
+## Development
+
+```bash
+./gradlew test buildPlugin    # build/distributions/claudia-<version>.zip
+./gradlew verifyPlugin        # compatibility with 2024.2, 2025.3 and 2026.3
+```
+
+JDK 21+ is required.
 
 ## License
 
