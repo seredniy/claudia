@@ -89,6 +89,7 @@ internal class UsageTracker(
         try {
             val data = read()
             consecutiveErrors = 0
+            log.info("Usage of ${profile.configDir}: 5h=${data.fiveHour?.utilization}% 7d=${data.sevenDay?.utilization}%")
             update(UsageStatus(data = data))
             val session = data.fiveHour?.utilization ?: 0.0
             if (thresholdTracker.crossed(session, settings.notifyAtPercentage) && settings.showNotifications) {
