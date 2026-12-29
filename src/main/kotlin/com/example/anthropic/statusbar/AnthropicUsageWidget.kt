@@ -31,11 +31,7 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
         setupUI()
         subscribeToUsageUpdates()
 
-        // Load initial data if available.
-        usageService.getCurrentUsage()?.let { data ->
-            currentData = data
-            updateUI(data)
-        }
+        showStatus()
     }
 
     override fun ID() = "com.sercraft.claudia.statusbar.widget"
@@ -96,7 +92,7 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
         // Refresh action.
         val refreshItem = JMenuItem("Refresh")
         refreshItem.addActionListener {
-            usageService.forceRefresh()
+            usageService.forceRefresh(project)
         }
         popup.add(refreshItem)
 
@@ -113,20 +109,24 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
 
     private fun subscribeToUsageUpdates() {
         ApplicationManager.getApplication().messageBus.connect(this)
-            .subscribe(AnthropicUsageService.USAGE_TOPIC, object : UsageUpdateListener {
-                override fun onUsageUpdated(data: UsageData) {
-                    ApplicationManager.getApplication().invokeLater {
-                        currentData = data
-                        updateUI(data)
-                    }
-                }
-
-                override fun onError(error: String) {
-                    ApplicationManager.getApplication().invokeLater {
-                        showError(error)
-                    }
-                }
+            .subscribe(AnthropicUsageService.USAGE_TOPIC, UsageUpdateListener {
+                ApplicationManager.getApplication().invokeLater({ showStatus() }, project.disposed)
             })
+    }
+
+    private fun showStatus() {
+        val status = usageService.getStatus(project)
+        currentData = status.data
+        when {
+            status.data != null -> updateUI(status.data)
+            status.error != null -> showError(status.error)
+            else -> showLoading()
+        }
+    }
+
+    private fun showLoading() {
+        panel.updateUsage(0, "Loading...", JBColor.GREEN)
+        panel.toolTipText = "Claude Usage - Click for details"
     }
 
     private fun updateUI(data: UsageData) {
@@ -191,6 +191,7 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
             val label = String.format("%.1f%%", clamped) + (suffix?.let { " &middot; $it" } ?: "")
             // Swing HTML cannot overlay a line on the bar, so the marker is a narrow cell between its parts.
             val marker = timeProgress?.toInt()?.coerceIn(0, 99)
+            val barWidth = 250
             val edges = listOfNotNull(0, filled, marker, 100).distinct().sorted()
             val parts = edges.zipWithNext()
             val labelPart = parts.maxBy { (from, to) -> to - from }
@@ -200,9 +201,11 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
                 val textColor = if (isFilled) { if (isDark) "#eeeeee" else "#ffffff" } else { if (isDark) "#dddddd" else "#333333" }
                 val content = if (part == labelPart) """<font size="2" color="$textColor">$label</font>""" else ""
                 val markerCell = if (from == marker) """<td width="2" bgcolor="${htmlColor(TIME_MARKER_COLOR)}" height="16"></td>""" else ""
-                """$markerCell<td width="${to - from}%" bgcolor="${if (isFilled) color else barBg}" height="16" align="center">$content</td>"""
+                // Pixels, because Swing collapses the marker next to cells with relative widths.
+                val cellWidth = (to - from) * barWidth / 100 - if (from == marker) 2 else 0
+                """$markerCell<td width="$cellWidth" bgcolor="${if (isFilled) color else barBg}" height="16" align="center">$content</td>"""
             }
-            return """<table width="250" cellpadding="0" cellspacing="0" style="margin:2px 0">
+            return """<table width="$barWidth" cellpadding="0" cellspacing="0" style="margin:2px 0">
                 <tr>$cells</tr>
             </table>"""
         }

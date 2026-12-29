@@ -18,12 +18,12 @@ class UsageTrackingTest {
 
     @Test
     fun `refresh interval cannot be shorter than the minimum`() {
-        assertEquals(600, AnthropicUsageService.refreshDelaySeconds(0))
-        assertEquals(1500, AnthropicUsageService.refreshDelaySeconds(25))
+        assertEquals(600, UsageTracker.refreshDelaySeconds(0))
+        assertEquals(1500, UsageTracker.refreshDelaySeconds(25))
     }
 
     @Test
     fun `retry delay grows up to ten minutes`() {
-        assertEquals(listOf(60L, 60L, 120L, 300L, 600L, 600L), (0..5).map(AnthropicUsageService::retryDelaySeconds))
+        assertEquals(listOf(60L, 60L, 120L, 300L, 600L, 600L), (0..5).map(UsageTracker::retryDelaySeconds))
     }
 }

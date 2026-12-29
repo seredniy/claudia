@@ -5,6 +5,7 @@ import com.example.anthropic.statusbar.AnthropicUsageWidgetFactory
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.service
 import com.intellij.openapi.options.Configurable
+import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.wm.impl.status.widget.StatusBarWidgetsManager
 import com.intellij.openapi.wm.ToolWindowManager
@@ -65,30 +66,12 @@ class AnthropicSettingsConfigurable : Configurable {
         settings.resetTimeDisplayMode = c.resetTimeDisplayMode
         settings.timeBasedColoring = c.timeBasedColoring
 
-        // Handle Usage Bar toggle change.
-        val usageBarToggleChanged = oldEnableUsageBar != c.enableUsageBar
-        val credentialsChanged = oldUseManualToken != c.useManualToken ||
-                oldAccessToken != c.accessToken
-
-        if (usageBarToggleChanged || credentialsChanged) {
-            val usageService = service<AnthropicUsageService>()
-            if (c.enableUsageBar) {
-                usageService.restartTracking()
-            } else {
-                usageService.stopTracking()
-            }
-        }
+        // Also redraws the widgets with the new display settings.
+        service<AnthropicUsageService>().sync()
 
         // Update status bar widget visibility across all open projects.
-        if (usageBarToggleChanged) {
-            ApplicationManager.getApplication().invokeLater {
-                for (project in ProjectManager.getInstance().openProjects) {
-                    if (!project.isDisposed) {
-                        project.getService(StatusBarWidgetsManager::class.java)
-                            .updateWidget(AnthropicUsageWidgetFactory::class.java)
-                    }
-                }
-            }
+        if (oldEnableUsageBar != c.enableUsageBar || oldUseManualToken != c.useManualToken || oldAccessToken != c.accessToken) {
+            ProjectManager.getInstance().openProjects.forEach(::updateUsageWidget)
         }
 
         // Update Session Browser tool window availability across all open projects.
@@ -129,4 +112,11 @@ class AnthropicSettingsConfigurable : Configurable {
     override fun disposeUIResources() {
         component = null
     }
+}
+
+internal fun updateUsageWidget(project: Project) {
+    ApplicationManager.getApplication().invokeLater({
+        project.getService(StatusBarWidgetsManager::class.java)
+            .updateWidget(AnthropicUsageWidgetFactory::class.java)
+    }, project.disposed)
 }

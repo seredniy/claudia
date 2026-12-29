@@ -1,6 +1,6 @@
 package com.example.anthropic.api
 
-import com.example.anthropic.ClaudePaths
+import com.example.anthropic.ClaudeProfile
 import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
 import com.intellij.openapi.diagnostic.logger
@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit
  * 1. macOS Keychain (Claude Code 2.x)
  * 2. File-based credentials (.credentials.json in the Claude config directory)
  */
-class ClaudeCredentialDiscovery {
+class ClaudeCredentialDiscovery(private val profile: ClaudeProfile) {
     private val log = logger<ClaudeCredentialDiscovery>()
     private val gson = Gson()
 
@@ -38,7 +38,7 @@ class ClaudeCredentialDiscovery {
         // Fall back to file-based credentials
         val fileCredentials = tryFileBasedCredentials()
         if (fileCredentials != null) {
-            log.info("Found credentials in ${ClaudePaths.credentialsFile}")
+            log.info("Found credentials in ${profile.credentialsFile}")
             return fileCredentials
         }
 
@@ -51,7 +51,7 @@ class ClaudeCredentialDiscovery {
      */
     private fun tryFileBasedCredentials(): DiscoveredCredentials? {
         return try {
-            val credentialsFile = ClaudePaths.credentialsFile.toFile()
+            val credentialsFile = profile.credentialsFile.toFile()
 
             if (!credentialsFile.exists()) {
                 log.debug("Credentials file not found: ${credentialsFile.absolutePath}")
@@ -89,14 +89,14 @@ class ClaudeCredentialDiscovery {
     /**
      * Try to read credentials from macOS Keychain.
      * Uses security command to access Claude Code's keychain entry.
-     * The service name depends on the active profile, see [ClaudePaths.keychainService].
+     * The service name depends on the active profile, see [ClaudeProfile.keychainService].
      */
     private fun tryMacOSKeychain(): DiscoveredCredentials? {
         return try {
             val process = ProcessBuilder(
                 "/usr/bin/security",
                 "find-generic-password",
-                "-s", ClaudePaths.keychainService,
+                "-s", profile.keychainService,
                 "-w"
             )
                 .redirectError(ProcessBuilder.Redirect.DISCARD)

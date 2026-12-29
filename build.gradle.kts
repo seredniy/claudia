@@ -26,6 +26,7 @@ dependencies {
         bundledPlugin("org.jetbrains.plugins.terminal")
 
         pluginVerifier()
+        testFramework(org.jetbrains.intellij.platform.gradle.TestFrameworkType.Platform)
     }
 
     // HTTP client for API calls. Kotlin stdlib and coroutines come from the IDE and must not be bundled.

@@ -1,0 +1,128 @@
+package com.example.anthropic
+
+import com.example.anthropic.memory.MemoryService
+import com.example.anthropic.memory.MemoryViewerPanel
+import com.example.anthropic.sessions.SessionService
+import com.example.anthropic.sessions.model.SessionListItem
+import com.example.anthropic.sessions.ui.SessionBrowserPanel
+import com.example.anthropic.settings.AnthropicSettingsConfigurable
+import com.example.anthropic.settings.AnthropicSettingsState
+import com.example.anthropic.settings.ClaudeProjectConfigurable
+import com.example.anthropic.settings.ClaudeProjectSettings
+import com.example.anthropic.statusbar.AnthropicUsageWidgetFactory
+import com.intellij.ide.plugins.PluginManagerCore
+import com.intellij.openapi.extensions.PluginId
+import com.intellij.openapi.options.ConfigurationException
+import com.intellij.openapi.ui.TextFieldWithBrowseButton
+import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.wm.CustomStatusBarWidget
+import com.intellij.testFramework.PlatformTestUtil
+import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import com.intellij.util.ui.UIUtil
+import java.awt.image.BufferedImage
+import java.nio.file.Files
+import java.nio.file.Path
+import javax.swing.JComponent
+import javax.swing.JList
+
+/** Runs the plugin inside a headless IDE. */
+class PluginInIdeTest : BasePlatformTestCase() {
+    private lateinit var profileDir: Path
+
+    override fun setUp() {
+        super.setUp()
+        profileDir = Files.createTempDirectory("claude-profile")
+        val sessions = Files.createDirectories(ClaudeProfile(profileDir.toString()).projectDir(project.basePath!!))
+        Files.writeString(
+            sessions.resolve("11111111-2222-3333-4444-555555555555.jsonl"),
+            """{"type":"user","message":{"role":"user","content":"Hi"},"cwd":"/p","gitBranch":"main"}
+              |{"type":"ai-title","aiTitle":"Work profile session"}""".trimMargin()
+        )
+        Files.writeString(Files.createDirectories(sessions.resolve("memory")).resolve("MEMORY.md"), "note")
+    }
+
+    override fun tearDown() {
+        try {
+            ClaudeProjectSettings.getInstance(project).loadState(ClaudeProjectSettings.State())
+            profileDir.toFile().deleteRecursively()
+        } finally {
+            super.tearDown()
+        }
+    }
+
+    private fun paint(component: JComponent) {
+        component.setSize(400, 400)
+        UIUtil.uiTraverser(component).forEach { it.doLayout() }
+        val image = BufferedImage(400, 400, BufferedImage.TYPE_INT_ARGB)
+        val graphics = image.createGraphics()
+        component.paint(graphics)
+        graphics.dispose()
+    }
+
+    fun `test plugin is loaded`() {
+        assertTrue(PluginManagerCore.getPlugin(PluginId.getId("com.sercraft.claudia"))!!.isEnabled)
+    }
+
+    fun `test project directory switches sessions and memory`() {
+        val configurable = ClaudeProjectConfigurable(project)
+        val form = configurable.createComponent()
+        configurable.reset()
+        assertFalse(configurable.isModified)
+
+        val field = UIUtil.findComponentOfType(form, TextFieldWithBrowseButton::class.java)!!
+        field.text = "/no/such/dir"
+        try {
+            configurable.apply()
+            fail("missing directory must be rejected")
+        } catch (_: ConfigurationException) {
+        }
+
+        field.text = profileDir.toString()
+        assertTrue(configurable.isModified)
+        configurable.apply()
+        assertFalse(configurable.isModified)
+
+        val service = SessionService.getInstance(project)
+        PlatformTestUtil.waitWithEventsDispatching("sessions of the profile are not loaded", {
+            service.getSessions().any { it.displayTitle == "Work profile session" }
+        }, 10)
+        PlatformTestUtil.waitWithEventsDispatching("memory of the profile is not loaded", {
+            MemoryService.getInstance(project).getMemoryFiles().any { it.path.startsWith(profileDir) && it.displayName == "MEMORY.md" }
+        }, 10)
+
+        val panel = SessionBrowserPanel(project, testRootDisposable)
+        @Suppress("UNCHECKED_CAST")
+        val list = UIUtil.findComponentOfType(panel.mainPanel, JList::class.java) as JList<SessionListItem>
+        assertEquals(2, list.model.size)
+        for (i in 0 until list.model.size) {
+            paint(list.cellRenderer.getListCellRendererComponent(list, list.model.getElementAt(i), i, false, false) as JComponent)
+        }
+        paint(MemoryViewerPanel(project, testRootDisposable).mainPanel)
+    }
+
+    fun `test existing file is not overwritten`() {
+        val rule = Files.writeString(profileDir.resolve("rule.md"), "important")
+        MemoryService.getInstance(project).createFile(rule, "# rule")
+        PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+        Thread.sleep(500)
+        assertEquals("important", Files.readString(rule))
+    }
+
+    fun `test usage widget is created and disposed`() {
+        val factory = AnthropicUsageWidgetFactory()
+        val widget = factory.createWidget(project)
+        paint((widget as CustomStatusBarWidget).component)
+        factory.disposeWidget(widget)
+        assertTrue(Disposer.isDisposed(widget))
+    }
+
+    fun `test display settings are saved`() {
+        val state = AnthropicSettingsState()
+        assertFalse(state.timeBasedColoring)
+        assertEquals(AnthropicSettingsState.ResetTimeDisplayMode.TIME_REMAINING, state.resetTimeDisplayMode)
+        val configurable = AnthropicSettingsConfigurable()
+        configurable.createComponent()
+        assertFalse(configurable.isModified)
+        configurable.disposeUIResources()
+    }
+}

@@ -1,15 +1,17 @@
 package com.example.anthropic.sessions
 
-import com.example.anthropic.ClaudePaths
 import com.example.anthropic.sessions.model.SessionEntry
 import com.example.anthropic.sessions.parser.SessionIndexParser
 import com.example.anthropic.sessions.parser.SessionJsonlScanner
+import com.example.anthropic.settings.ClaudeProjectSettings
+import com.example.anthropic.terminal.ClaudeCommand
 import com.example.anthropic.terminal.ClaudeTerminal
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.SystemInfo
 import com.intellij.util.messages.Topic
 import java.nio.file.FileSystems
 import java.nio.file.Files
@@ -40,11 +42,15 @@ class SessionService(private val project: Project) : Disposable {
         fun getInstance(project: Project): SessionService =
             project.getService(SessionService::class.java)
 
-        /**
-         * Get the default Claude projects directory.
-         */
-        fun getClaudeProjectsDir(): Path = ClaudePaths.projectsDir
     }
+
+    private val projectSettings: ClaudeProjectSettings
+        get() = ClaudeProjectSettings.getInstance(project)
+
+    /**
+     * Directory with sessions of all projects of the active profile.
+     */
+    fun getClaudeProjectsDir(): Path = projectSettings.profile.projectsDir
 
     private val settings: SessionSettings
         get() = SessionSettings.getInstance(project)
@@ -130,8 +136,8 @@ class SessionService(private val project: Project) : Disposable {
             return Path.of(customDir, "sessions-index.json")
         }
 
-        val projectPath = project.basePath ?: return ClaudePaths.projectsDir.resolve("sessions-index.json")
-        return ClaudePaths.projectDir(projectPath).resolve("sessions-index.json")
+        val projectPath = project.basePath ?: return getClaudeProjectsDir().resolve("sessions-index.json")
+        return projectSettings.profile.projectDir(projectPath).resolve("sessions-index.json")
     }
 
     /**
@@ -162,6 +168,13 @@ class SessionService(private val project: Project) : Disposable {
         if (path != null) {
             settings.addRecentDirectory(path)
         }
+        reload()
+    }
+
+    /**
+     * Load sessions again after the directory has changed.
+     */
+    fun reload() {
         sessionFileCache.clear()
         restartFileWatcher()
         refresh()
@@ -370,49 +383,16 @@ class SessionService(private val project: Project) : Disposable {
     private fun executeInTerminal(command: String, workingDirectory: String? = null) {
         ClaudeTerminal.run(
             project,
-            "${unsetClaudecodePrefix()}$command",
+            ClaudeCommand.build(command, ClaudeCommand.shellOf(shellPath(), SystemInfo.isWindows), projectSettings.profileOverride),
             workingDirectory ?: project.basePath,
             "Claude Session"
         )
     }
 
-    /**
-     * Build a shell-appropriate prefix that clears the inherited CLAUDECODE env var
-     * before running the resume/fork command. Needed so `claude` does not treat the
-     * new terminal as a nested Claude Code session when the IDE itself was launched
-     * from a Claude Code terminal.
-     *
-     * Syntax differs per shell:
-     *   - PowerShell/pwsh → `Remove-Item Env:CLAUDECODE -ErrorAction SilentlyContinue; `
-     *   - cmd.exe         → `set "CLAUDECODE=" && `
-     *   - bash/zsh/sh     → `env -u CLAUDECODE ` (also correct for Git Bash / WSL)
-     *
-     * We detect the shell via the user's configured terminal shell path
-     * (Settings → Tools → Terminal → Shell path) rather than the host OS, because
-     * on Windows the active shell can be PowerShell, cmd, or Git Bash.
-     */
-    private fun unsetClaudecodePrefix(): String {
-        val shellPath = try {
-            org.jetbrains.plugins.terminal.TerminalProjectOptionsProvider
-                .getInstance(project).shellPath
-        } catch (_: Throwable) {
-            null
-        }.orEmpty().lowercase()
-
-        val osIsWindows = System.getProperty("os.name").lowercase().contains("win")
-
-        val shellName = shellPath
-            .substringAfterLast('/')
-            .substringAfterLast('\\')
-            .removeSuffix(".exe")
-
-        return when {
-            shellName == "powershell" || shellName == "pwsh" ->
-                "Remove-Item Env:CLAUDECODE -ErrorAction SilentlyContinue; "
-            shellName == "cmd" || (osIsWindows && shellName.isBlank()) ->
-                "set \"CLAUDECODE=\" && "
-            else -> "env -u CLAUDECODE "
-        }
+    private fun shellPath(): String = try {
+        org.jetbrains.plugins.terminal.TerminalProjectOptionsProvider.getInstance(project).shellPath
+    } catch (_: Throwable) {
+        ""
     }
 
     override fun dispose() {

@@ -1,6 +1,7 @@
 package com.example.anthropic.memory
 
-import com.example.anthropic.ClaudePaths
+import com.example.anthropic.ClaudeProfile
+import com.example.anthropic.settings.ClaudeProjectSettings
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
@@ -32,7 +33,17 @@ class MemoryService(private val project: Project) : Disposable {
             project.getService(MemoryService::class.java)
     }
 
+    val profile: ClaudeProfile
+        get() = ClaudeProjectSettings.getInstance(project).profile
+
     init {
+        reload()
+    }
+
+    /**
+     * Load files again after the profile has changed.
+     */
+    fun reload() {
         refresh()
         startFileWatcher()
     }
@@ -42,7 +53,7 @@ class MemoryService(private val project: Project) : Disposable {
      */
     private fun discoverMemoryFiles(): List<MemoryFile> {
         val files = mutableListOf<MemoryFile>()
-        val claudeHome = ClaudePaths.configDir
+        val claudeHome = profile.configDir
         val projectPath = project.basePath ?: return files
 
         // User Memory: ~/.claude/CLAUDE.md
@@ -125,7 +136,7 @@ class MemoryService(private val project: Project) : Disposable {
         }
 
         // Auto Memory: ~/.claude/projects/{encoded}/memory/*.md
-        val autoMemoryDir = ClaudePaths.projectDir(projectPath).resolve("memory")
+        val autoMemoryDir = profile.projectDir(projectPath).resolve("memory")
         if (autoMemoryDir.exists() && autoMemoryDir.isDirectory()) {
             try {
                 Files.list(autoMemoryDir).use { stream ->
@@ -204,7 +215,7 @@ class MemoryService(private val project: Project) : Disposable {
         watcherThread = thread(isDaemon = true, name = "claude-memory-watcher") {
             try {
                 val watchService = FileSystems.getDefault().newWatchService()
-                val claudeHome = ClaudePaths.configDir
+                val claudeHome = profile.configDir
                 val projectPath = project.basePath ?: return@thread
 
                 // Register directories that exist.
@@ -214,7 +225,7 @@ class MemoryService(private val project: Project) : Disposable {
                     Path.of(projectPath).takeIf { it.exists() },
                     Path.of(projectPath, ".claude").takeIf { it.exists() },
                     Path.of(projectPath, ".claude", "rules").takeIf { it.exists() },
-                    ClaudePaths.projectDir(projectPath).resolve("memory").takeIf { it.exists() }
+                    profile.projectDir(projectPath).resolve("memory").takeIf { it.exists() }
                 )
 
                 for (dir in dirsToWatch) {

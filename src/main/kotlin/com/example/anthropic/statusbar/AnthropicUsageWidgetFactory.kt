@@ -2,6 +2,7 @@ package com.example.anthropic.statusbar
 
 import com.example.anthropic.api.ClaudeCredentialDiscovery
 import com.example.anthropic.settings.AnthropicSettingsState
+import com.example.anthropic.settings.ClaudeProjectSettings
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
@@ -19,10 +20,14 @@ class AnthropicUsageWidgetFactory : StatusBarWidgetFactory {
 
         if (!settings.enableUsageBar) return false
 
+        // An account chosen for the project is always shown, even if only to tell that it does not work.
+        val projectSettings = ClaudeProjectSettings.getInstance(project)
+        if (projectSettings.useProjectToken || projectSettings.profileOverride != null) return true
+
         return if (settings.useManualToken) {
             settings.hasAccessToken()
         } else {
-            ClaudeCredentialDiscovery().hasCredentials()
+            ClaudeCredentialDiscovery(projectSettings.profile).hasCredentials()
         }
     }
 

@@ -1,12 +1,12 @@
 package com.example.anthropic.settings
 
-import com.example.anthropic.ClaudePaths
+import com.example.anthropic.ClaudeProfile
 import com.example.anthropic.api.AnthropicApiService
 import com.example.anthropic.api.ClaudeApiException
 import com.example.anthropic.api.ClaudeCredentialDiscovery
 import com.example.anthropic.api.CredentialSource
 import com.example.anthropic.api.DiscoveredCredentials
-import com.example.anthropic.services.AnthropicUsageService
+import com.example.anthropic.services.UsageTracker
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.progress.ProgressIndicator
@@ -53,7 +53,7 @@ class AnthropicSettingsComponent {
     // All controls in the "Usage Bar Settings" section that should be disabled when the toggle is off.
     private val usageBarSettingsControls = mutableListOf<JComponent>()
 
-    private val credentialDiscovery = ClaudeCredentialDiscovery()
+    private val credentialDiscovery = ClaudeCredentialDiscovery(ClaudeProfile.default)
 
     init {
         // Set default values.
@@ -123,7 +123,7 @@ class AnthropicSettingsComponent {
             .addVerticalGap(10)
             .addComponent(JBLabel("<html><b>Settings</b></html>"))
             .addVerticalGap(5)
-            .addLabeledComponent("Refresh interval (minutes, at least ${AnthropicUsageService.MIN_REFRESH_INTERVAL_MINUTES}):", refreshIntervalField, 1, false)
+            .addLabeledComponent("Refresh interval (minutes, at least ${UsageTracker.MIN_REFRESH_INTERVAL_MINUTES}):", refreshIntervalField, 1, false)
             .addVerticalGap(10)
             .addComponent(showNotificationsCheckbox)
             .addLabeledComponent("Notify at percentage:", notifyAtPercentageField, 1, false)
@@ -183,15 +183,15 @@ class AnthropicSettingsComponent {
     private fun showCredentials(credentials: DiscoveredCredentials?) {
         if (credentials != null) {
             val sourceStr = when (credentials.source) {
-                CredentialSource.FILE -> ClaudePaths.credentialsFile.toString()
-                CredentialSource.KEYCHAIN -> "macOS Keychain (${ClaudePaths.configDir})"
+                CredentialSource.FILE -> ClaudeProfile.default.credentialsFile.toString()
+                CredentialSource.KEYCHAIN -> "macOS Keychain (${ClaudeProfile.default.configDir})"
                 CredentialSource.MANUAL -> "manual"
             }
             val expiredStr = if (credentials.isExpired()) " (EXPIRED)" else ""
             autoDiscoveryStatusLabel.text = "✓ Found in $sourceStr$expiredStr"
             autoDiscoveryStatusLabel.foreground = if (credentials.isExpired()) Color(255, 165, 0) else Color(0, 128, 0)
         } else {
-            autoDiscoveryStatusLabel.text = "✗ No credentials found for ${ClaudePaths.configDir}"
+            autoDiscoveryStatusLabel.text = "✗ No credentials found for ${ClaudeProfile.default.configDir}"
             autoDiscoveryStatusLabel.foreground = Color(255, 0, 0)
         }
     }
@@ -208,7 +208,7 @@ class AnthropicSettingsComponent {
         val instructionsText = """
             <html>
             <h3>Auto-discovery (Recommended)</h3>
-            <p>If you have Claude Code installed and signed in, credentials will be discovered automatically. CLAUDE_CONFIG_DIR is respected.</p>
+            <p>If you have Claude Code installed and signed in, credentials will be discovered automatically. CLAUDE_CONFIG_DIR is respected. To use another account in one project, see Project Account.</p>
             <ol>
               <li>Install <a href='https://claude.ai/download'>Claude Code</a></li>
               <li>Sign in with your Claude account</li>
@@ -335,7 +335,7 @@ class AnthropicSettingsComponent {
 
                 if (manualToken != null) {
                     apiService.initializeWithToken(manualToken)
-                } else if (!apiService.initializeWithAutoDiscovery()) {
+                } else if (!apiService.initializeWithAutoDiscovery(ClaudeProfile.default)) {
                     errorMessage = "No credentials found. Install Claude Code and sign in."
                     return
                 }

@@ -1,6 +1,5 @@
 package com.example.anthropic.memory
 
-import com.example.anthropic.ClaudePaths
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.*
@@ -114,7 +113,7 @@ class MemoryViewerPanel(
             add(object : AnAction("New User Rule", "Create a new user rule file", AllIcons.General.Add) {
                 override fun getActionUpdateThread() = ActionUpdateThread.EDT
                 override fun actionPerformed(e: AnActionEvent) {
-                    createNewRule(MemoryCategory.USER_RULES, ClaudePaths.rulesDir)
+                    createNewRule(MemoryCategory.USER_RULES, service.profile.rulesDir)
                 }
             })
             add(object : AnAction("New Project Rule", "Create a new project rule file", AllIcons.Nodes.Module) {
@@ -291,7 +290,7 @@ class MemoryViewerPanel(
 
             // Add "New rule..." action node for rule categories.
             if (category == MemoryCategory.USER_RULES) {
-                categoryNode.add(DefaultMutableTreeNode(NewRuleAction(category, ClaudePaths.rulesDir)))
+                categoryNode.add(DefaultMutableTreeNode(NewRuleAction(category, service.profile.rulesDir)))
             } else if (category == MemoryCategory.PROJECT_RULES) {
                 val projectPath = project.basePath
                 if (projectPath != null) {
