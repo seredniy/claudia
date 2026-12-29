@@ -59,8 +59,9 @@ internal object UsageOutputParser {
 
         val models = weeks - ALL_MODELS
         // Some plans limit only single models, then the tightest one is what matters.
-        val week = weeks[ALL_MODELS] ?: models.values.maxByOrNull { it.utilization }
-        return UsageData(session, week, models, now)
+        val common = weeks[ALL_MODELS]
+        val tightest = if (common == null) models.maxByOrNull { it.value.utilization } else null
+        return UsageData(session, common ?: tightest?.value, tightest?.key, models, now)
     }
 
     /** The output is JSON with the text in `result`, or the text itself in older versions. */

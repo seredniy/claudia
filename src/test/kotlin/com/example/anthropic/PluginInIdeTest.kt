@@ -10,8 +10,11 @@ import com.example.anthropic.settings.AnthropicSettingsConfigurable
 import com.example.anthropic.settings.AnthropicSettingsState
 import com.example.anthropic.settings.ClaudeProjectConfigurable
 import com.example.anthropic.settings.ClaudeProjectSettings
+import com.example.anthropic.statusbar.AnthropicUsageWidget
 import com.example.anthropic.statusbar.AnthropicUsageWidgetFactory
+import com.example.anthropic.usage.UsageOutputParser
 import com.intellij.ide.plugins.PluginManagerCore
+import com.intellij.openapi.components.service
 import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.options.ConfigurationException
 import com.intellij.openapi.ui.TextFieldWithBrowseButton
@@ -23,6 +26,7 @@ import com.intellij.util.ui.UIUtil
 import java.awt.image.BufferedImage
 import java.nio.file.Files
 import java.nio.file.Path
+import java.time.Instant
 import javax.swing.JComponent
 import javax.swing.JList
 
@@ -135,6 +139,23 @@ class PluginInIdeTest : BasePlatformTestCase() {
         paint((widget as CustomStatusBarWidget).component)
         factory.disposeWidget(widget)
         assertTrue(Disposer.isDisposed(widget))
+    }
+
+    fun `test weekly limit of a model is named on the bar`() {
+        val settings = service<AnthropicSettingsState>()
+        val widget = AnthropicUsageWidget(project)
+        try {
+            settings.displayMode = AnthropicSettingsState.UsageDisplayMode.SEVEN_DAY
+            fun barText(output: String): String {
+                widget.updateUI(UsageOutputParser.parse(output, Instant.now())!!)
+                return widget.barText
+            }
+            assertEquals("7d Fable: 12%", barText("Current week (Fable): 12% used"))
+            assertEquals("7d: 20%", barText("Current week (all models): 20% used\nCurrent week (Fable): 30% used"))
+        } finally {
+            settings.displayMode = AnthropicSettingsState.UsageDisplayMode.FIVE_HOUR
+            Disposer.dispose(widget)
+        }
     }
 
     fun `test display settings are saved`() {
