@@ -34,7 +34,8 @@ class AnthropicSettingsConfigurable : Configurable {
                c.refreshInterval != settings.refreshIntervalMinutes ||
                c.showNotifications != settings.showNotifications ||
                c.notifyAtPercentage != settings.notifyAtPercentage ||
-               c.resetTimeDisplayMode != settings.resetTimeDisplayMode
+               c.resetTimeDisplayMode != settings.resetTimeDisplayMode ||
+               c.timeBasedColoring != settings.timeBasedColoring
     }
 
     override fun apply() {
@@ -62,6 +63,7 @@ class AnthropicSettingsConfigurable : Configurable {
         settings.showNotifications = c.showNotifications
         settings.notifyAtPercentage = c.notifyAtPercentage
         settings.resetTimeDisplayMode = c.resetTimeDisplayMode
+        settings.timeBasedColoring = c.timeBasedColoring
 
         // Handle Usage Bar toggle change.
         val usageBarToggleChanged = oldEnableUsageBar != c.enableUsageBar
@@ -121,6 +123,7 @@ class AnthropicSettingsConfigurable : Configurable {
         c.showNotifications = settings.showNotifications
         c.notifyAtPercentage = settings.notifyAtPercentage
         c.resetTimeDisplayMode = settings.resetTimeDisplayMode
+        c.timeBasedColoring = settings.timeBasedColoring
     }
 
     override fun disposeUIResources() {

@@ -37,6 +37,7 @@ class AnthropicSettingsComponent {
     private val accessTokenField = JBPasswordField()
     private val autoDiscoveryStatusLabel = JBLabel()
     private val checkCredentialsButton = JButton("Check Credentials")
+    private val timeBasedColoringCheckbox = JBCheckBox("Color by pace: compare usage with the elapsed part of the limit window")
 
     // Common fields.
     private val refreshIntervalField = JBTextField()
@@ -95,7 +96,7 @@ class AnthropicSettingsComponent {
             useManualTokenCheckbox, accessTokenField, autoDiscoveryStatusLabel,
             checkCredentialsButton, refreshIntervalField, showNotificationsCheckbox,
             notifyAtPercentageField, testConnectionButton,
-            showTimeRemainingRadio, showResetTimeRadio
+            showTimeRemainingRadio, showResetTimeRadio, timeBasedColoringCheckbox
         ))
 
         // Build the form.
@@ -130,6 +131,8 @@ class AnthropicSettingsComponent {
             .addComponent(JBLabel("Reset time display:"))
             .addComponent(showTimeRemainingRadio)
             .addComponent(showResetTimeRadio)
+            .addVerticalGap(5)
+            .addComponent(timeBasedColoringCheckbox)
             .addVerticalGap(15)
             .addComponent(createTestConnectionPanel())
             .addVerticalGap(15)
@@ -298,6 +301,12 @@ class AnthropicSettingsComponent {
                 showResetTimeRadio.isSelected = true
             else
                 showTimeRemainingRadio.isSelected = true
+        }
+
+    var timeBasedColoring: Boolean
+        get() = timeBasedColoringCheckbox.isSelected
+        set(value) {
+            timeBasedColoringCheckbox.isSelected = value
         }
 
     private fun testConnection() {
