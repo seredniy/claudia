@@ -1,5 +1,6 @@
 package com.example.anthropic
 
+import com.example.anthropic.memory.MemoryCategory
 import com.example.anthropic.memory.MemoryService
 import com.example.anthropic.memory.MemoryViewerPanel
 import com.example.anthropic.sessions.SessionService
@@ -38,6 +39,14 @@ class PluginInIdeTest : BasePlatformTestCase() {
             """{"type":"user","message":{"role":"user","content":"Hi"},"cwd":"/p","gitBranch":"main"}
               |{"type":"ai-title","aiTitle":"Work profile session"}""".trimMargin()
         )
+        Files.writeString(
+            Files.createDirectories(sessions.resolveSibling("${sessions.fileName}--claude-worktrees-x")).resolve("aaaa.jsonl"),
+            """{"type":"user","message":{"role":"user","content":"In worktree"},"cwd":"/p"}"""
+        )
+        Files.writeString(Files.createDirectories(sessions.resolveSibling("-other")).resolve("bbbb.jsonl"),
+            """{"type":"user","message":{"role":"user","content":"Other project"},"cwd":"/o"}""")
+        Files.writeString(Files.createDirectories(profileDir.resolve("skills/deploy")).resolve("SKILL.md"), "skill")
+        Files.writeString(Files.createDirectories(profileDir.resolve("commands/git")).resolve("sync.md"), "command")
         Files.writeString(Files.createDirectories(sessions.resolve("memory")).resolve("MEMORY.md"), "note")
     }
 
@@ -93,11 +102,23 @@ class PluginInIdeTest : BasePlatformTestCase() {
         val panel = SessionBrowserPanel(project, testRootDisposable)
         @Suppress("UNCHECKED_CAST")
         val list = UIUtil.findComponentOfType(panel.mainPanel, JList::class.java) as JList<SessionListItem>
-        assertEquals(2, list.model.size)
+        assertEquals(3, list.model.size)
+        assertEquals(
+            setOf("deploy", "git/sync"),
+            MemoryService.getInstance(project).getMemoryFiles()
+                .filter { it.category == MemoryCategory.USER_SKILLS || it.category == MemoryCategory.USER_COMMANDS }
+                .map { it.displayName }.toSet()
+        )
         for (i in 0 until list.model.size) {
             paint(list.cellRenderer.getListCellRendererComponent(list, list.model.getElementAt(i), i, false, false) as JComponent)
         }
         paint(MemoryViewerPanel(project, testRootDisposable).mainPanel)
+
+        service.showAllProjects()
+        PlatformTestUtil.waitWithEventsDispatching("other projects are not loaded", {
+            service.getSessions().any { it.displayTitle == "Other project" }
+        }, 10)
+        service.setSessionsDirectory(null)
     }
 
     fun `test existing file is not overwritten`() {

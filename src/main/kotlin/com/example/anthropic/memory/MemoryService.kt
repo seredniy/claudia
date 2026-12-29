@@ -156,7 +156,49 @@ class MemoryService(private val project: Project) : Disposable {
             }
         }
 
+        files += listConfiguration(claudeHome, isUser = true)
+        files += listConfiguration(projectRoot.resolve(".claude"), isUser = false)
+        listOf(
+            claudeHome.resolve("settings.json") to "User settings.json",
+            projectRoot.resolve(".claude/settings.json") to ".claude/settings.json",
+            projectRoot.resolve(".claude/settings.local.json") to ".claude/settings.local.json",
+            projectRoot.resolve(".mcp.json") to ".mcp.json"
+        ).filter { it.first.exists() }.mapTo(files) { (path, name) -> MemoryFile(MemoryCategory.SETTINGS, path, name, true) }
+
         return files
+    }
+
+    /** Skills, subagents and commands of the user or the project. */
+    private fun listConfiguration(root: Path, isUser: Boolean): List<MemoryFile> {
+        val skills = list(root.resolve("skills"), 1) { Files.isRegularFile(it.resolve("SKILL.md")) }
+            .map {
+                val category = if (isUser) MemoryCategory.USER_SKILLS else MemoryCategory.PROJECT_SKILLS
+                MemoryFile(category, it.resolve("SKILL.md"), it.name, true)
+            }
+        val agents = listMarkdown(root.resolve("agents"), if (isUser) MemoryCategory.USER_AGENTS else MemoryCategory.PROJECT_AGENTS)
+        val commands =
+            listMarkdown(root.resolve("commands"), if (isUser) MemoryCategory.USER_COMMANDS else MemoryCategory.PROJECT_COMMANDS)
+        return skills + agents + commands
+    }
+
+    /** Subdirectories are namespaces. */
+    private fun listMarkdown(directory: Path, category: MemoryCategory): List<MemoryFile> =
+        list(directory, 3) { it.extension == "md" }.map {
+            val name = directory.relativize(it).joinToString("/").removeSuffix(".md")
+            MemoryFile(category, it, name, true)
+        }
+
+    private fun list(directory: Path, depth: Int, filter: (Path) -> Boolean): List<Path> {
+        if (!directory.isDirectory()) return emptyList()
+        return try {
+            Files.walk(directory, depth, FileVisitOption.FOLLOW_LINKS).use { paths ->
+                paths.filter { it != directory && filter(it) }.sorted().toList()
+            }
+        } catch (e: Exception) {
+            // Also thrown while reading: broken links, no access.
+            log.warn("Failed to list $directory: ${e.message}")
+            emptyList()
+        }
     }
 
     /**
@@ -222,6 +264,12 @@ class MemoryService(private val project: Project) : Disposable {
                 val dirsToWatch = listOfNotNull(
                     claudeHome.takeIf { it.exists() },
                     claudeHome.resolve("rules").takeIf { it.exists() },
+                    claudeHome.resolve("skills").takeIf { it.exists() },
+                    claudeHome.resolve("agents").takeIf { it.exists() },
+                    claudeHome.resolve("commands").takeIf { it.exists() },
+                    Path.of(projectPath, ".claude", "skills").takeIf { it.exists() },
+                    Path.of(projectPath, ".claude", "agents").takeIf { it.exists() },
+                    Path.of(projectPath, ".claude", "commands").takeIf { it.exists() },
                     Path.of(projectPath).takeIf { it.exists() },
                     Path.of(projectPath, ".claude").takeIf { it.exists() },
                     Path.of(projectPath, ".claude", "rules").takeIf { it.exists() },
@@ -246,7 +294,8 @@ class MemoryService(private val project: Project) : Disposable {
                     if (key != null) {
                         val relevant = key.pollEvents().any { event ->
                             val context = event.context()?.toString() ?: return@any false
-                            context.endsWith(".md")
+                            // Skills are directories. Other files of the project do not matter.
+                            context.endsWith(".md") || key.watchable().toString().endsWith("skills")
                         }
                         key.reset()
                         if (relevant) {

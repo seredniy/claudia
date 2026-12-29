@@ -24,13 +24,6 @@ class ClaudeProfileTest {
     }
 
     @Test
-    fun `custom profile has its own keychain entry`() {
-        assertEquals("Claude Code-credentials", ClaudeProfile(null).keychainService)
-        // printf %s /home/me/.claude-work | shasum -a 256
-        assertEquals("Claude Code-credentials-95e632f0", ClaudeProfile("/home/me/.claude-work").keychainService)
-    }
-
-    @Test
     fun `every non alphanumeric character is encoded`() {
         assertEquals("-Users-me--config-my-app-x", ClaudeProfile.encodeProjectPath("/Users/me/.config/my.app_x"))
         assertEquals("E--laragon-www", ClaudeProfile.encodeProjectPath("E:/laragon/www"))

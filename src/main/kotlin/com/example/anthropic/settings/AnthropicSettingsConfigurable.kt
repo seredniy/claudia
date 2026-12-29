@@ -30,8 +30,7 @@ class AnthropicSettingsConfigurable : Configurable {
                c.enableUsageBar != settings.enableUsageBar ||
                c.enableSendToClaude != settings.enableSendToClaude ||
                c.enableMemoryViewer != settings.enableMemoryViewer ||
-               c.useManualToken != settings.useManualToken ||
-               c.accessToken != settings.getSecureAccessToken() ||
+               c.notifySessions != settings.notifySessions ||
                c.refreshInterval != settings.refreshIntervalMinutes ||
                c.showNotifications != settings.showNotifications ||
                c.notifyAtPercentage != settings.notifyAtPercentage ||
@@ -43,8 +42,6 @@ class AnthropicSettingsConfigurable : Configurable {
         val c = component ?: return
 
         // Save old values to detect changes.
-        val oldUseManualToken = settings.useManualToken
-        val oldAccessToken = settings.getSecureAccessToken()
         val oldEnableUsageBar = settings.enableUsageBar
         val oldEnableSessionBrowser = settings.enableSessionBrowser
         val oldEnableMemoryViewer = settings.enableMemoryViewer
@@ -55,11 +52,8 @@ class AnthropicSettingsConfigurable : Configurable {
         settings.enableSendToClaude = c.enableSendToClaude
         settings.enableMemoryViewer = c.enableMemoryViewer
 
-        // Save credential settings.
-        settings.useManualToken = c.useManualToken
-        settings.setSecureAccessToken(c.accessToken)
-
         // Save other settings.
+        settings.notifySessions = c.notifySessions
         settings.refreshIntervalMinutes = c.refreshInterval
         settings.showNotifications = c.showNotifications
         settings.notifyAtPercentage = c.notifyAtPercentage
@@ -70,7 +64,7 @@ class AnthropicSettingsConfigurable : Configurable {
         service<AnthropicUsageService>().sync()
 
         // Update status bar widget visibility across all open projects.
-        if (oldEnableUsageBar != c.enableUsageBar || oldUseManualToken != c.useManualToken || oldAccessToken != c.accessToken) {
+        if (oldEnableUsageBar != c.enableUsageBar) {
             ProjectManager.getInstance().openProjects.forEach(::updateUsageWidget)
         }
 
@@ -100,8 +94,7 @@ class AnthropicSettingsConfigurable : Configurable {
         c.enableUsageBar = settings.enableUsageBar
         c.enableSendToClaude = settings.enableSendToClaude
         c.enableMemoryViewer = settings.enableMemoryViewer
-        c.useManualToken = settings.useManualToken
-        c.accessToken = settings.getSecureAccessToken()
+        c.notifySessions = settings.notifySessions
         c.refreshInterval = settings.refreshIntervalMinutes
         c.showNotifications = settings.showNotifications
         c.notifyAtPercentage = settings.notifyAtPercentage

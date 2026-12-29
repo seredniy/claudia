@@ -29,11 +29,6 @@ dependencies {
         testFramework(org.jetbrains.intellij.platform.gradle.TestFrameworkType.Platform)
     }
 
-    // HTTP client for API calls. Kotlin stdlib and coroutines come from the IDE and must not be bundled.
-    implementation("com.squareup.okhttp3:okhttp:4.12.0") {
-        exclude(group = "org.jetbrains.kotlin")
-    }
-
     // JSON parsing
     implementation("com.google.code.gson:gson:2.10.1")
 

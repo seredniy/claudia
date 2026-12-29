@@ -4,7 +4,15 @@ import com.example.anthropic.sessions.ClaudeProjectInfo
 import com.example.anthropic.sessions.SessionService
 import com.example.anthropic.sessions.SessionSettings
 import com.example.anthropic.sessions.SessionsChangedListener
+import com.example.anthropic.sessions.live.LiveSession
+import com.example.anthropic.sessions.live.LiveSessionListener
+import com.example.anthropic.sessions.live.LiveSessionService
 import com.example.anthropic.sessions.model.SessionEntry
+import com.example.anthropic.tasks.DelegateToClaudeAction
+import com.intellij.ide.BrowserUtil
+import com.intellij.openapi.components.service
+import com.intellij.openapi.ide.CopyPasteManager
+import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.fileChooser.FileChooser
 import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory
 import com.example.anthropic.sessions.model.SessionListItem
@@ -22,16 +30,13 @@ import com.intellij.ui.components.JBScrollPane
 import com.intellij.util.ui.JBUI
 import java.awt.BorderLayout
 import java.awt.Font
-import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
 import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.time.Instant
-import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.time.temporal.ChronoField
 import javax.swing.*
 import javax.swing.event.DocumentEvent
 import javax.swing.event.DocumentListener
@@ -41,7 +46,7 @@ import javax.swing.event.DocumentListener
  */
 class SessionBrowserPanel(private val project: Project, private val parentDisposable: Disposable) {
     val mainPanel: JPanel = JPanel(BorderLayout())
-    private val service = SessionService.getInstance(project)
+    private val service: SessionService = SessionService.getInstance(project)
     private var listModel = DefaultListModel<SessionListItem>()
     private val sessionList = object : JBList<SessionListItem>(listModel) {
         override fun getToolTipText(event: MouseEvent): String? {
@@ -59,6 +64,8 @@ class SessionBrowserPanel(private val project: Project, private val parentDispos
     private val searchField = SearchTextField(false)
     private val emptyLabel = JLabel("No sessions found", SwingConstants.CENTER)
     private var allSessions: List<SessionEntry> = emptyList()
+    private val liveService = service<LiveSessionService>()
+    private var liveSessions: List<LiveSession> = emptyList()
     private var hoveredIndex: Int = -1
     private var selectedBranch: String? = null
     private val cardLayout = java.awt.CardLayout()
@@ -75,9 +82,55 @@ class SessionBrowserPanel(private val project: Project, private val parentDispos
     /**
      * Get the selected session entry, skipping headers.
      */
-    private fun getSelectedSession(): SessionEntry? {
-        val item = sessionList.selectedValue ?: return null
-        return (item as? SessionListItem.Session)?.entry
+    private fun getSelectedSession(): SessionEntry? = getSelectedItem()?.entry
+
+    private fun getSelectedItem(): SessionListItem.Session? = sessionList.selectedValue as? SessionListItem.Session
+
+    /** Attach to a background session, or resume a saved one. */
+    private fun openSelectedSession() {
+        val item = getSelectedItem() ?: return
+        val live = item.live
+        when {
+            live?.backgroundId != null -> service.attach(live.backgroundId)
+            live?.isRunning == true -> showStatus("Already open in another terminal")
+            else -> service.resumeSession(item.entry.sessionId, item.entry.projectPath)
+        }
+    }
+
+    private fun deleteSelectedSession() {
+        val item = getSelectedItem() ?: return
+        if (item.live != null) {
+            showStatus("Stop or remove the session first")
+            return
+        }
+        val session = item.entry
+        val confirm = Messages.showYesNoDialog(
+            project,
+            "Delete session '${session.displayTitle}'?\n\nSession ID: ${session.sessionId}",
+            "Delete Session",
+            Messages.getWarningIcon()
+        )
+        if (confirm == Messages.YES) service.deleteSession(session)
+    }
+
+    private fun renameSelectedSession() {
+        val session = getSelectedSession() ?: return
+        val name = Messages.showInputDialog(project, "Session name:", "Rename Session", null, session.displayTitle, null)
+        if (!name.isNullOrBlank() && name != session.displayTitle) {
+            service.rename(session, name)
+            showStatus("Renaming...")
+        }
+    }
+
+    private fun removeBackgroundSession(backgroundId: String) {
+        val confirm = Messages.showYesNoDialog(
+            project,
+            "Remove this background session from the list?\n\n" +
+                "Its worktree is deleted if it has no unsaved work. The conversation is kept.",
+            "Remove Background Session",
+            Messages.getQuestionIcon()
+        )
+        if (confirm == Messages.YES) service.removeBackground(backgroundId)
     }
 
     private fun setupUI() {
@@ -136,8 +189,7 @@ class SessionBrowserPanel(private val project: Project, private val parentDispos
         sessionList.addMouseListener(object : MouseAdapter() {
             override fun mouseClicked(e: MouseEvent) {
                 if (e.clickCount == 2) {
-                    val session = getSelectedSession() ?: return
-                    service.resumeSession(session.sessionId, session.projectPath)
+                    openSelectedSession()
                 }
             }
         })
@@ -150,7 +202,7 @@ class SessionBrowserPanel(private val project: Project, private val parentDispos
                     val item = listModel.getElementAt(index)
                     if (item is SessionListItem.Session) {
                         sessionList.selectedIndex = index
-                        val group = createContextMenuGroup()
+                        val group = createContextMenuGroup(item)
                         val popupMenu = ActionManager.getInstance()
                             .createActionPopupMenu("SessionBrowserContext", group)
                         popupMenu.component.show(comp, x, y)
@@ -163,8 +215,7 @@ class SessionBrowserPanel(private val project: Project, private val parentDispos
         sessionList.inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), "resumeSession")
         sessionList.actionMap.put("resumeSession", object : AbstractAction() {
             override fun actionPerformed(e: java.awt.event.ActionEvent?) {
-                val session = getSelectedSession() ?: return
-                service.resumeSession(session.sessionId, session.projectPath)
+                openSelectedSession()
             }
         })
 
@@ -172,16 +223,7 @@ class SessionBrowserPanel(private val project: Project, private val parentDispos
         sessionList.inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_BACK_SPACE, 0), "deleteSession")
         sessionList.actionMap.put("deleteSession", object : AbstractAction() {
             override fun actionPerformed(e: java.awt.event.ActionEvent?) {
-                val session = getSelectedSession() ?: return
-                val confirm = Messages.showYesNoDialog(
-                    project,
-                    "Delete session '${session.displayTitle}'?\n\nSession ID: ${session.sessionId}",
-                    "Delete Session",
-                    Messages.getWarningIcon()
-                )
-                if (confirm == Messages.YES) {
-                    service.deleteSession(session)
-                }
+                deleteSelectedSession()
             }
         })
 
@@ -210,12 +252,17 @@ class SessionBrowserPanel(private val project: Project, private val parentDispos
                     service.newSession()
                 }
             })
+            add(object : AnAction("Delegate to Claude...", "Start a task in background", AllIcons.Actions.Lightning) {
+                override fun getActionUpdateThread() = ActionUpdateThread.EDT
+                override fun actionPerformed(e: AnActionEvent) = DelegateToClaudeAction.open(project, "")
+            })
             add(createBranchFilterAction())
             add(createDirectoryPickerAction())
             add(object : AnAction("Refresh", "Reload sessions", AllIcons.Actions.Refresh) {
                 override fun getActionUpdateThread() = ActionUpdateThread.EDT
                 override fun actionPerformed(e: AnActionEvent) {
                     service.refresh()
+                    liveService.refresh()
                     val sessionCount = listModel.elements().toList()
                         .count { it is SessionListItem.Session }
                     showStatus("Refreshed — $sessionCount sessions")
@@ -238,7 +285,7 @@ class SessionBrowserPanel(private val project: Project, private val parentDispos
 
                 val popupGroup = DefaultActionGroup().apply {
                     // Current project option.
-                    val currentProjectLabel = if (!settings.isUsingCustomDirectory()) {
+                    val currentProjectLabel = if (!settings.isUsingCustomDirectory() && !settings.allProjects) {
                         "Current Project  ✓"
                     } else {
                         "Current Project"
@@ -249,6 +296,15 @@ class SessionBrowserPanel(private val project: Project, private val parentDispos
                             selectedBranch = null
                             service.setSessionsDirectory(null)
                             showStatus("Switched to current project")
+                        }
+                    })
+
+                    add(object : AnAction(if (settings.allProjects) "All Projects  ✓" else "All Projects", "Search sessions of all projects", null) {
+                        override fun getActionUpdateThread() = ActionUpdateThread.EDT
+                        override fun actionPerformed(e: AnActionEvent) {
+                            selectedBranch = null
+                            service.showAllProjects()
+                            showStatus("Loading sessions of all projects...")
                         }
                     })
 
@@ -328,7 +384,7 @@ class SessionBrowserPanel(private val project: Project, private val parentDispos
 
             override fun update(e: AnActionEvent) {
                 val settings = SessionSettings.getInstance(project)
-                e.presentation.text = if (settings.isUsingCustomDirectory()) {
+                e.presentation.text = if (settings.isUsingCustomDirectory() || settings.allProjects) {
                     service.getSessionsDirectoryDisplayName()
                 } else {
                     "Select Directory"
@@ -398,128 +454,65 @@ class SessionBrowserPanel(private val project: Project, private val parentDispos
         }
     }
 
-    private fun createContextMenuGroup(): ActionGroup {
-        return DefaultActionGroup().apply {
-            add(object : AnAction("Resume Session", "Resume this session in terminal", AllIcons.Actions.Execute) {
+    private fun createContextMenuGroup(item: SessionListItem.Session): ActionGroup {
+        val session = item.entry
+        val live = item.live
+        val backgroundId = live?.backgroundId
+
+        fun DefaultActionGroup.item(text: String, icon: Icon? = null, action: () -> Unit) {
+            add(object : AnAction(text, null, icon) {
                 override fun getActionUpdateThread() = ActionUpdateThread.EDT
-                override fun actionPerformed(e: AnActionEvent) {
-                    val session = getSelectedSession() ?: return
+                override fun actionPerformed(e: AnActionEvent) = action()
+            })
+        }
+
+        return DefaultActionGroup().apply {
+            if (backgroundId != null) {
+                item("Open in Terminal", AllIcons.Actions.Execute) { service.attach(backgroundId) }
+                item("Show Logs") { service.showLogs(backgroundId) }
+                if (live.isActive || live.isRunning) {
+                    item("Stop", AllIcons.Actions.Suspend) { service.stopBackground(backgroundId) }
+                }
+                item("Remove from List...", AllIcons.General.Remove) { removeBackgroundSession(backgroundId) }
+            } else if (live == null) {
+                item("Resume Session", AllIcons.Actions.Execute) {
                     service.resumeSession(session.sessionId, session.projectPath)
                 }
-            })
-
+            }
+            if (session.fullPath != null) {
+                item("Fork Session", AllIcons.Vcs.Branch) { service.forkSession(session.sessionId, session.projectPath) }
+                // A running session would overwrite the name.
+                if (live?.isRunning != true) item("Rename...", AllIcons.Actions.Edit) { renameSelectedSession() }
+            }
             addSeparator()
-
-            add(object : AnAction("Fork Session", "Fork this session into a new one", AllIcons.Vcs.Branch) {
-                override fun getActionUpdateThread() = ActionUpdateThread.EDT
-                override fun actionPerformed(e: AnActionEvent) {
-                    val session = getSelectedSession() ?: return
-                    service.forkSession(session.sessionId, session.projectPath)
-                }
-            })
-
-            addSeparator()
-
-            add(object : AnAction("Copy Session ID", "Copy session ID to clipboard", AllIcons.Actions.Copy) {
-                override fun getActionUpdateThread() = ActionUpdateThread.EDT
-                override fun actionPerformed(e: AnActionEvent) {
-                    val session = getSelectedSession() ?: return
-                    val clipboard = Toolkit.getDefaultToolkit().systemClipboard
-                    clipboard.setContents(StringSelection(session.sessionId), null)
-                }
-            })
-
-            addSeparator()
-
-            add(object : AnAction("Delete Session", "Delete this session", AllIcons.General.Remove) {
-                override fun getActionUpdateThread() = ActionUpdateThread.EDT
-                override fun actionPerformed(e: AnActionEvent) {
-                    val session = getSelectedSession() ?: return
-                    val confirm = Messages.showYesNoDialog(
-                        project,
-                        "Delete session '${session.displayTitle}'?\n\nSession ID: ${session.sessionId}",
-                        "Delete Session",
-                        Messages.getWarningIcon()
-                    )
-                    if (confirm == Messages.YES) {
-                        service.deleteSession(session)
-                    }
-                }
-            })
+            session.pullRequest?.let { item("Open ${it.label}", AllIcons.General.Web) { BrowserUtil.browse(it.url) } }
+            item("Copy Session ID", AllIcons.Actions.Copy) {
+                CopyPasteManager.getInstance().setContents(StringSelection(session.sessionId))
+            }
+            if (live == null) {
+                addSeparator()
+                item("Delete Session...", AllIcons.General.Remove) { deleteSelectedSession() }
+            }
         }
     }
 
     private fun loadSessions() {
         allSessions = service.getSessions()
+        liveSessions = liveService.getSessions(project)
         filterSessions()
     }
 
     private fun filterSessions() {
-        val query = searchField.text.trim().lowercase()
-
-        var filtered = allSessions
-
-        // Branch filter.
-        if (selectedBranch != null) {
-            filtered = filtered.filter { it.gitBranch == selectedBranch }
-        }
-
-        // Text search.
-        if (query.isNotEmpty()) {
-            filtered = filtered.filter { session ->
-                session.displayTitle.lowercase().contains(query) ||
-                    session.gitBranch?.lowercase()?.contains(query) == true ||
-                    session.firstPrompt?.lowercase()?.contains(query) == true
-            }
-        }
+        val items = SessionListBuilder.build(allSessions, liveSessions, searchField.text, selectedBranch)
+        val selectedId = getSelectedItem()?.entry?.sessionId
 
         // Batch update: build new model and swap in one operation to avoid per-element repaint.
-        val newModel = DefaultListModel<SessionListItem>()
-        if (filtered.isEmpty()) {
-            cardLayout.show(centerPanel, "empty")
-        } else {
-            val grouped = groupByDate(filtered)
-            grouped.forEach { newModel.addElement(it) }
-            cardLayout.show(centerPanel, "list")
-        }
+        val newModel = DefaultListModel<SessionListItem>().apply { addAll(items) }
+        cardLayout.show(centerPanel, if (items.isEmpty()) "empty" else "list")
         listModel = newModel
         sessionList.model = newModel
-    }
-
-    /**
-     * Group sessions by date into list items with headers.
-     */
-    private fun groupByDate(sessions: List<SessionEntry>): List<SessionListItem> {
-        val zone = ZoneId.systemDefault()
-        val today = LocalDate.now(zone)
-        val yesterday = today.minusDays(1)
-        val weekStart = today.with(ChronoField.DAY_OF_WEEK, 1)
-
-        val groups = linkedMapOf<String, MutableList<SessionEntry>>()
-
-        for (session in sessions) {
-            val date = try {
-                Instant.parse(session.modified).atZone(zone).toLocalDate()
-            } catch (e: Exception) {
-                LocalDate.MIN
-            }
-
-            val group = when {
-                date == today -> "Today"
-                date == yesterday -> "Yesterday"
-                date >= weekStart && date < today -> "This Week"
-                else -> "Older"
-            }
-
-            groups.getOrPut(group) { mutableListOf() }.add(session)
-        }
-
-        val result = mutableListOf<SessionListItem>()
-        for ((title, entries) in groups) {
-            result.add(SessionListItem.Header(title))
-            entries.forEach { result.add(SessionListItem.Session(it)) }
-        }
-        return result
+        // The list is updated while the user works with it.
+        sessionList.selectedIndex = items.indexOfFirst { it is SessionListItem.Session && it.entry.sessionId == selectedId }
     }
 
     private fun showStatus(text: String) {
@@ -554,10 +547,20 @@ class SessionBrowserPanel(private val project: Project, private val parentDispos
         sb.append("<table cellpadding='1' cellspacing='0'>")
 
         session.gitBranch?.takeIf { it.isNotBlank() }?.let {
-            sb.append("<tr><td><b>Branch</b>&nbsp;&nbsp;</td><td>$it</td></tr>")
+            sb.append("<tr><td><b>Branch</b>&nbsp;&nbsp;</td><td>${StringUtil.escapeXmlEntities(it)}</td></tr>")
         }
 
         sb.append("<tr><td><b>Messages</b>&nbsp;&nbsp;</td><td>${session.messageCount}</td></tr>")
+
+        session.costUsd?.let {
+            sb.append("<tr><td><b>Cost</b>&nbsp;&nbsp;</td><td>${SessionCellRenderer.formatCost(it)} (API prices)</td></tr>")
+        }
+        if (session.linesAdded != null && session.linesRemoved != null) {
+            sb.append("<tr><td><b>Lines</b>&nbsp;&nbsp;</td><td>+${session.linesAdded} −${session.linesRemoved}</td></tr>")
+        }
+        session.projectPath?.let {
+            sb.append("<tr><td><b>Directory</b>&nbsp;&nbsp;</td><td>${StringUtil.escapeXmlEntities(it)}</td></tr>")
+        }
 
         val created = formatExactDate(session.created)
         sb.append("<tr><td><b>Created</b>&nbsp;&nbsp;</td><td>$created</td></tr>")
@@ -581,6 +584,10 @@ class SessionBrowserPanel(private val project: Project, private val parentDispos
     }
 
     private fun subscribeToChanges() {
+        ApplicationManager.getApplication().messageBus.connect(parentDisposable)
+            .subscribe(LiveSessionService.TOPIC, LiveSessionListener {
+                ApplicationManager.getApplication().invokeLater({ loadSessions() }, project.disposed)
+            })
         project.messageBus.connect(parentDisposable)
             .subscribe(SessionService.SESSIONS_CHANGED_TOPIC,
                 object : SessionsChangedListener {

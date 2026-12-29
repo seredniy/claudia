@@ -13,6 +13,7 @@ class MemoryViewerToolWindowFactory : ToolWindowFactory, DumbAware {
     }
 
     override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
+        toolWindow.stripeTitle = "Claude Memory and Configuration"
         val panel = MemoryViewerPanel(project, toolWindow.disposable)
         val contentFactory = toolWindow.contentManager.factory
         val content = contentFactory.createContent(panel.mainPanel, "", false)
