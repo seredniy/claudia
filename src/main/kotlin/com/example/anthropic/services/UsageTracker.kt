@@ -1,11 +1,12 @@
 package com.example.anthropic.services
 
-import com.example.anthropic.api.AnthropicApiService
-import com.example.anthropic.api.ClaudeApiException
-import com.example.anthropic.api.models.UsageData
+import com.example.anthropic.ClaudeProfile
+import com.example.anthropic.cli.ClaudeCli
+import com.example.anthropic.cli.ClaudeCliException
 import com.example.anthropic.settings.AnthropicSettingsState
+import com.example.anthropic.usage.UsageData
+import com.example.anthropic.usage.UsageOutputParser
 import com.intellij.openapi.diagnostic.logger
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -13,21 +14,44 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.io.IOException
+import java.nio.file.Path
+import java.time.Duration
+import java.time.Instant
 
-/** Last known usage of an account. Both fields are null until the first response. */
+/** Last known usage of a profile. Both fields are null until the first answer. */
 data class UsageStatus(val data: UsageData? = null, val error: String? = null)
 
 /**
- * Periodically fetches the usage of one account.
+ * Asks Claude Code for the plan limits. The plugin itself never touches the account credentials.
+ */
+internal object UsageReader {
+    private const val NO_LIMITS =
+        "Claude Code reported no plan limits. They are available when it is signed in with a Claude subscription."
+
+    // Safe mode skips hooks, plugins and MCP servers of the user.
+    private val arguments = listOf("-p", "/usage", "--safe-mode", "--no-session-persistence", "--output-format", "json")
+
+    fun read(cli: ClaudeCli, profile: ClaudeProfile, directory: Path): UsageData {
+        val output = try {
+            cli.run(profile, arguments, directory)
+        } catch (e: ClaudeCliException) {
+            if ("unknown option" !in e.message.orEmpty()) throw e
+            cli.run(profile, arguments - "--safe-mode" + "--strict-mcp-config", directory)
+        }
+        return UsageOutputParser.parse(output, Instant.now()) ?: throw ClaudeCliException(NO_LIMITS)
+    }
+}
+
+/**
+ * Periodically reads the usage of one profile.
  */
 internal class UsageTracker(
-    private val account: ClaudeAccount,
+    private val profile: ClaudeProfile,
     private val scope: CoroutineScope,
     private val settings: AnthropicSettingsState,
     private val onChange: () -> Unit,
     private val onThreshold: (UsageData) -> Unit,
-    private val apiService: AnthropicApiService = AnthropicApiService()
+    private val read: () -> UsageData = { UsageReader.read(ClaudeCli.instance, profile, ClaudeCli.scratchDirectory) }
 ) {
     private val log = logger<UsageTracker>()
     private val thresholdTracker = UsageThresholdTracker()
@@ -40,7 +64,6 @@ internal class UsageTracker(
         private set
 
     fun start() {
-        log.info("Starting usage tracking for $account")
         job = scope.launch {
             while (isActive) {
                 fetch()
@@ -55,9 +78,7 @@ internal class UsageTracker(
     }
 
     fun stop() {
-        log.info("Stopping usage tracking for $account")
         job?.cancel()
-        apiService.dispose()
     }
 
     fun refresh() {
@@ -66,46 +87,20 @@ internal class UsageTracker(
 
     internal suspend fun fetch() = fetchLock.withLock {
         try {
-            val problem = account.authorize(apiService)
-            if (problem != null) {
-                log.info(problem)
-                consecutiveErrors++
-                update(UsageStatus(error = problem))
-                return@withLock
+            val data = read()
+            consecutiveErrors = 0
+            update(UsageStatus(data = data))
+            val session = data.fiveHour?.utilization ?: 0.0
+            if (thresholdTracker.crossed(session, settings.notifyAtPercentage) && settings.showNotifications) {
+                onThreshold(data)
             }
-            apiService.fetchCurrentUsage().fold(::handleSuccess, ::handleError)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleError(e)
+        } catch (e: ClaudeCliException) {
+            consecutiveErrors++
+            log.info("No usage of ${profile.configDir}, next try in ${retryDelaySeconds(consecutiveErrors)}s: ${e.message}")
+            // A short failure should not hide the last known usage, the tooltip shows its age.
+            val last = status.data?.takeIf { Duration.between(it.lastUpdated, Instant.now()) < MAX_AGE }
+            update(if (last != null) UsageStatus(data = last) else UsageStatus(error = e.message))
         }
-    }
-
-    private fun handleSuccess(data: UsageData) {
-        log.info("Usage of $account: 5h=${data.fiveHourUtilization}% 7d=${data.sevenDayUtilization}%")
-        consecutiveErrors = 0
-        update(UsageStatus(data = data))
-
-        if (thresholdTracker.crossed(data.fiveHourUtilization, settings.notifyAtPercentage) &&
-            settings.showNotifications
-        ) {
-            onThreshold(data)
-        }
-    }
-
-    private fun handleError(error: Throwable) {
-        if (error is CancellationException) throw error
-        val message = (error as? ClaudeApiException)?.getUserMessage() ?: error.message ?: "Unknown error"
-
-        // Rate limits go straight to the longest pause.
-        val rateLimited = error is ClaudeApiException && error.isRateLimited
-        consecutiveErrors = if (rateLimited) RETRY_INTERVALS.size else consecutiveErrors + 1
-        log.warn("Failed to fetch usage of $account, next try in ${retryDelaySeconds(consecutiveErrors)}s: $message", error)
-
-        // Temporary failures should not hide the last known usage, the tooltip shows its age.
-        val temporary = rateLimited || error is IOException || (error is ClaudeApiException && error.isServerError)
-        val lastData = status.data
-        update(if (temporary && lastData != null) UsageStatus(data = lastData) else UsageStatus(error = message))
     }
 
     private fun update(newStatus: UsageStatus) {
@@ -114,10 +109,12 @@ internal class UsageTracker(
     }
 
     companion object {
+        private val MAX_AGE = Duration.ofHours(1)
+
         // Retry intervals in seconds: 1m, 2m, 5m, 10m (then stays at 10m).
         private val RETRY_INTERVALS = listOf(60L, 120L, 300L, 600L)
 
-        // The usage endpoint is rate limited, more frequent requests end up with 429.
+        // The limits are rate limited on the server, more frequent requests are rejected.
         const val MIN_REFRESH_INTERVAL_MINUTES = 10
 
         fun retryDelaySeconds(consecutiveErrors: Int): Long =

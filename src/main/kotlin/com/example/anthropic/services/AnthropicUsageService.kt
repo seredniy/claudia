@@ -1,8 +1,9 @@
 package com.example.anthropic.services
 
-import com.example.anthropic.api.models.UsageData
+import com.example.anthropic.ClaudeProfile
 import com.example.anthropic.settings.AnthropicSettingsState
 import com.example.anthropic.settings.ClaudeProjectSettings
+import com.example.anthropic.usage.UsageData
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.Disposable
@@ -27,41 +28,41 @@ import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Tracks usage of every Claude account used by the open projects.
+ * Tracks usage of every Claude profile used by the open projects.
  */
 @Service(Service.Level.APP)
 class AnthropicUsageService : Disposable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val settings = service<AnthropicSettingsState>()
     private val syncLock = Mutex()
-    private val trackers = ConcurrentHashMap<ClaudeAccount, UsageTracker>()
-    private val accounts = ConcurrentHashMap<String, ClaudeAccount>()
+    private val trackers = ConcurrentHashMap<ClaudeProfile, UsageTracker>()
+    private val profiles = ConcurrentHashMap<String, ClaudeProfile>()
 
     /**
      * Start and stop trackers to match the open projects and current settings.
-     * Trackers of unchanged accounts keep running without extra requests.
+     * Trackers of unchanged profiles keep running without extra requests.
      */
     fun sync() {
-        // Tests must not read real credentials or call the API.
+        // Tests must not run the real Claude Code.
         if (ApplicationManager.getApplication().isUnitTestMode) return
         scope.launch {
             syncLock.withLock {
                 val current = if (settings.enableUsageBar) {
                     ProjectManager.getInstance().openProjects.filter { !it.isDisposed }.associate {
-                        it.locationHash to ClaudeAccount.resolve(ClaudeProjectSettings.getInstance(it), settings)
+                        it.locationHash to ClaudeProjectSettings.getInstance(it).profile
                     }
                 } else {
                     emptyMap()
                 }
 
-                accounts.keys.retainAll(current.keys)
-                accounts.putAll(current)
+                profiles.keys.retainAll(current.keys)
+                profiles.putAll(current)
 
                 val used = current.values.toSet()
                 (trackers.keys - used).forEach { trackers.remove(it)?.stop() }
-                (used - trackers.keys).forEach { account ->
-                    val tracker = UsageTracker(account, scope, settings, ::publishChange, ::showUsageWarning)
-                    trackers[account] = tracker
+                (used - trackers.keys).forEach { profile ->
+                    val tracker = UsageTracker(profile, scope, settings, ::publishChange, ::showUsageWarning)
+                    trackers[profile] = tracker
                     tracker.start()
                 }
             }
@@ -75,7 +76,7 @@ class AnthropicUsageService : Disposable {
         trackerOf(project)?.refresh()
     }
 
-    private fun trackerOf(project: Project): UsageTracker? = accounts[project.locationHash]?.let { trackers[it] }
+    private fun trackerOf(project: Project): UsageTracker? = profiles[project.locationHash]?.let { trackers[it] }
 
     private fun publishChange() {
         ApplicationManager.getApplication().messageBus.syncPublisher(USAGE_TOPIC).onUsageChanged()
@@ -87,7 +88,7 @@ class AnthropicUsageService : Disposable {
                 .getNotificationGroup("Anthropic Usage Alerts")
                 .createNotification(
                     "Claude Usage Warning",
-                    "5-hour limit: ${String.format("%.1f", data.fiveHourUtilization)}%",
+                    "5-hour limit: ${data.fiveHour?.utilization?.toInt() ?: 0}%",
                     NotificationType.WARNING
                 )
 
@@ -109,6 +110,7 @@ class AnthropicUsageService : Disposable {
 
     class StartupActivity : ProjectActivity {
         override suspend fun execute(project: Project) {
+            service<AnthropicSettingsState>().removeLegacyToken()
             service<AnthropicUsageService>().sync()
         }
     }

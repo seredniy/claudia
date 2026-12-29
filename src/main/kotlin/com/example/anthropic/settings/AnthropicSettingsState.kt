@@ -1,7 +1,6 @@
 package com.example.anthropic.settings
 
 import com.intellij.credentialStore.CredentialAttributes
-import com.intellij.credentialStore.Credentials
 import com.intellij.ide.passwordSafe.PasswordSafe
 import com.intellij.openapi.components.PersistentStateComponent
 import com.intellij.openapi.components.Service
@@ -25,7 +24,8 @@ class AnthropicSettingsState : PersistentStateComponent<AnthropicSettingsState.S
         var refreshIntervalMinutes: Int = 10,
         var showNotifications: Boolean = true,
         var notifyAtPercentage: Int = 90,
-        var useManualToken: Boolean = false,  // false = auto-discovery, true = manual token
+        var useManualToken: Boolean = false,  // Not used since 1.0.9, see removeLegacyToken().
+        var notifySessions: Boolean = true,
         var displayMode: UsageDisplayMode = UsageDisplayMode.FIVE_HOUR,  // Which limit to show in status bar
         var resetTimeDisplayMode: ResetTimeDisplayMode = ResetTimeDisplayMode.TIME_REMAINING,
         var timeBasedColoring: Boolean = false
@@ -97,10 +97,10 @@ class AnthropicSettingsState : PersistentStateComponent<AnthropicSettingsState.S
             myState.notifyAtPercentage = value
         }
 
-    var useManualToken: Boolean
-        get() = myState.useManualToken
+    var notifySessions: Boolean
+        get() = myState.notifySessions
         set(value) {
-            myState.useManualToken = value
+            myState.notifySessions = value
         }
 
     var displayMode: UsageDisplayMode
@@ -121,37 +121,12 @@ class AnthropicSettingsState : PersistentStateComponent<AnthropicSettingsState.S
             myState.timeBasedColoring = value
         }
 
-    // Secure OAuth access token storage (for manual mode).
-    fun getSecureAccessToken(): String? {
-        val passwordSafe = PasswordSafe.instance
-        val attributes = createCredentialAttributes(CREDENTIAL_ACCESS_TOKEN)
-        return passwordSafe.getPassword(attributes)
-    }
-
-    fun setSecureAccessToken(token: String?) {
-        val passwordSafe = PasswordSafe.instance
-        val attributes = createCredentialAttributes(CREDENTIAL_ACCESS_TOKEN)
-
-        if (token != null && token.isNotBlank()) {
-            val credentials = Credentials(CREDENTIAL_ACCESS_TOKEN, token)
-            passwordSafe.set(attributes, credentials)
-        } else {
-            passwordSafe.set(attributes, null)
-        }
-    }
-
-    fun hasAccessToken(): Boolean {
-        return !getSecureAccessToken().isNullOrBlank()
-    }
-
-    private fun createCredentialAttributes(key: String): CredentialAttributes {
-        return CredentialAttributes(
-            serviceName = "ClaudeUsagePlugin",
-            userName = key
-        )
-    }
-
-    companion object {
-        private const val CREDENTIAL_ACCESS_TOKEN = "claude-oauth-access-token"
+    /**
+     * Delete the token entered in versions before 1.0.9, the plugin does not use tokens anymore.
+     */
+    fun removeLegacyToken() {
+        if (!myState.useManualToken) return
+        PasswordSafe.instance.set(CredentialAttributes("ClaudeUsagePlugin", "claude-oauth-access-token"), null)
+        myState.useManualToken = false
     }
 }

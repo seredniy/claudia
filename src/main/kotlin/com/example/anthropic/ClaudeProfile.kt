@@ -3,8 +3,6 @@ package com.example.anthropic
 import com.intellij.util.EnvironmentUtil
 import java.nio.file.Files
 import java.nio.file.Path
-import java.security.MessageDigest
-import java.text.Normalizer
 
 /**
  * Claude Code profile and the locations it uses. All features must resolve paths here to agree on the account.
@@ -21,27 +19,10 @@ data class ClaudeProfile(val customDir: String?) {
     val rulesDir: Path
         get() = configDir.resolve("rules")
 
-    val credentialsFile: Path
-        get() = configDir.resolve(".credentials.json")
-
     /** Directory where Claude Code keeps sessions and auto memory of the given project. May not exist yet. */
     fun projectDir(projectPath: String): Path = findProjectDir(projectsDir, projectPath)
 
-    /**
-     * Claude Code stores each custom profile under its own Keychain entry, suffixed with a hash of the directory.
-     * There is deliberately no fallback to the default entry: it belongs to another account.
-     */
-    val keychainService: String by lazy {
-        if (customDir == null) return@lazy KEYCHAIN_SERVICE
-        val normalized = Normalizer.normalize(customDir, Normalizer.Form.NFC)
-        val hash = MessageDigest.getInstance("SHA-256")
-            .digest(normalized.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-        "$KEYCHAIN_SERVICE-${hash.take(8)}"
-    }
-
     companion object {
-        private const val KEYCHAIN_SERVICE = "Claude Code-credentials"
         private const val MAX_ENCODED_LENGTH = 200
         private val NON_ALPHANUMERIC = Regex("[^a-zA-Z0-9]")
 
@@ -60,7 +41,7 @@ data class ClaudeProfile(val customDir: String?) {
             val trimmed = directory.trim()
             if (trimmed.isEmpty()) return null
             val expanded = if (trimmed == "~" || trimmed.startsWith("~/")) home + trimmed.drop(1) else trimmed
-            // No trailing separator: the Keychain entry depends on the exact string.
+            // No trailing separator: Claude Code tells profiles apart by the exact string.
             val path = Path.of(expanded)
             return ClaudeProfile(path.toString().takeIf { path != Path.of(home, ".claude") })
         }

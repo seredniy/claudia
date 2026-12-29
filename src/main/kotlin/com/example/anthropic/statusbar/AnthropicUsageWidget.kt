@@ -1,14 +1,16 @@
 package com.example.anthropic.statusbar
 
-import com.example.anthropic.api.models.UsageData
 import com.example.anthropic.services.AnthropicUsageService
 import com.example.anthropic.services.UsageUpdateListener
 import com.example.anthropic.settings.AnthropicSettingsConfigurable
 import com.example.anthropic.settings.AnthropicSettingsState
+import com.example.anthropic.usage.UsageData
+import com.example.anthropic.usage.UsageWindow
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.service
 import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.wm.CustomStatusBarWidget
 import com.intellij.openapi.wm.StatusBar
 import com.intellij.openapi.wm.StatusBarWidget
@@ -130,53 +132,36 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
     }
 
     private fun updateUI(data: UsageData) {
-        // Get percentage based on display mode.
-        val (percentage, resetTime, label) = when (settings.displayMode) {
-            AnthropicSettingsState.UsageDisplayMode.FIVE_HOUR -> {
-                Triple(
-                    data.fiveHourUtilization.toInt().coerceIn(0, 100),
-                    if (settings.resetTimeDisplayMode == AnthropicSettingsState.ResetTimeDisplayMode.RESET_TIME) {
-                        data.formattedFiveHourResetsAt
-                    } else {
-                        data.fiveHourTimeRemaining
-                    },
-                    "5h"
-                )
-            }
-            AnthropicSettingsState.UsageDisplayMode.SEVEN_DAY -> {
-                Triple(
-                    data.sevenDayUtilization.toInt().coerceIn(0, 100),
-                    null,  // No reset time for 7-day.
-                    "7d"
-                )
-            }
-        }
-
-        // Format: "5h: 35% • 2h 15m" / "5h: 35% • 3:15 PM" / "7d: 12%".
-        val text = if (resetTime != null) {
-            "$label: $percentage% • $resetTime"
-        } else {
-            "$label: $percentage%"
-        }
-
         val isFiveHour = settings.displayMode == AnthropicSettingsState.UsageDisplayMode.FIVE_HOUR
-        val timeProgress = timeProgress(data, isFiveHour)
-        val utilization = if (isFiveHour) data.fiveHourUtilization else data.sevenDayUtilization
-
-        panel.updateUsage(percentage, text, UsageColorLogic.getColor(utilization, timeProgress), timeProgress)
+        val label = if (isFiveHour) "5h" else "7d"
+        val window = if (isFiveHour) data.fiveHour else data.sevenDay
+        if (window == null) {
+            panel.updateUsage(0, "$label: no limit", UsageColorLogic.GREEN)
+        } else {
+            // Format: "5h: 35% • 2h 15m" / "5h: 35% • 3:15 PM" / "7d: 12%".
+            val percentage = window.utilization.toInt()
+            val resetTime = when {
+                !isFiveHour -> null
+                settings.resetTimeDisplayMode == AnthropicSettingsState.ResetTimeDisplayMode.RESET_TIME -> window.formattedResetsAt
+                else -> window.timeRemaining
+            }
+            val text = listOfNotNull("$label: $percentage%", resetTime).joinToString(" • ")
+            val timeProgress = timeProgress(window)
+            panel.updateUsage(percentage, text, UsageColorLogic.getColor(window.utilization, timeProgress), timeProgress)
+        }
         panel.toolTipText = buildTooltip(data)
         panel.isVisible = true
     }
 
     /** Null unless coloring by pace is enabled and the reset time is known. */
-    private fun timeProgress(data: UsageData, isFiveHour: Boolean): Double? =
-        if (settings.timeBasedColoring) data.calculateTimeProgress(Instant.now(), isFiveHour) else null
+    private fun timeProgress(window: UsageWindow): Double? =
+        if (settings.timeBasedColoring) window.timeProgress(Instant.now()) else null
 
     private fun htmlColor(color: Color): String = "#%06x".format(color.rgb and 0xFFFFFF)
 
     private fun showError(error: String) {
-        panel.updateUsage(0, "Error", JBColor.RED)
-        panel.toolTipText = "Failed to fetch usage data: $error\nClick to open settings"
+        panel.updateUsage(0, "Usage: n/a", JBColor.GRAY)
+        panel.toolTipText = "<html>${StringUtil.escapeXmlEntities(error)}<br/>Click to open settings</html>"
         panel.isVisible = true
     }
 
@@ -210,17 +195,17 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
             </table>"""
         }
 
-        val fiveHourResetInfo = data.formattedFiveHourResetsAt?.let { "Resets $it" } ?: ""
-        val sevenDayResetInfo = data.formattedSevenDayResetsAt?.let { "Resets $it" } ?: ""
-
-        val breakdownHtml = if (data.breakdown.isNotEmpty()) {
-            "<br/><br/>" + data.breakdown.entries.joinToString("") { (model, usage) ->
-                """<b>$model</b>
-                ${progressBar(usage.utilization)}"""
-            }
-        } else {
-            ""
+        fun limit(title: String, window: UsageWindow, suffix: String? = null): String {
+            val resets = window.formattedResetsAt?.let { "<span style='font-size:small'>Resets $it</span>" }.orEmpty()
+            return """<b>$title</b>
+                ${progressBar(window.utilization, suffix, timeProgress(window))}
+                $resets<br/>"""
         }
+
+        val limits = listOfNotNull(
+            data.fiveHour?.let { limit("5-Hour Limit", it, it.timeRemaining) },
+            data.sevenDay?.takeIf { it !in data.models.values }?.let { limit("7-Day Limit", it) }
+        ) + data.models.map { (model, window) -> limit("${StringUtil.escapeXmlEntities(model)} (7-day)", window) }
 
         val minutesAgo = java.time.Duration.between(data.lastUpdated, Instant.now()).toMinutes()
         val updatedText = when {
@@ -234,14 +219,7 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
             <body>
             <b>Claude Usage</b>
             <br/><br/>
-            <b>5-Hour Limit</b>
-            ${progressBar(data.fiveHourUtilization, data.fiveHourTimeRemaining, timeProgress(data, isFiveHour = true))}
-            ${if (fiveHourResetInfo.isNotEmpty()) "<span style='font-size:small'>$fiveHourResetInfo</span>" else ""}
-            <br/>
-            <b>7-Day Limit</b>
-            ${progressBar(data.sevenDayUtilization, timeProgress = timeProgress(data, isFiveHour = false))}
-            ${if (sevenDayResetInfo.isNotEmpty()) "<span style='font-size:small'>$sevenDayResetInfo</span>" else ""}
-            $breakdownHtml
+            ${limits.joinToString("")}
             <br/>
             <span style='font-size:small; color:gray'>$updatedText</span>
             </body>
