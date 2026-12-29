@@ -15,20 +15,21 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.project.ProjectManagerListener
+import com.intellij.openapi.startup.ProjectActivity
 import com.intellij.util.messages.Topic
 import kotlinx.coroutines.*
+import java.io.IOException
 
 @Service(Service.Level.APP)
 class AnthropicUsageService : Disposable {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var refreshJob: Job? = null
     private val settings = service<AnthropicSettingsState>()
     private val apiService = AnthropicApiService()
     private val cache = UsageDataCache()
     private val log = logger<AnthropicUsageService>()
 
-    private var lastNotificationPercentage = 0
+    private val thresholdTracker = UsageThresholdTracker()
     private var isInErrorState = false
     private var consecutiveErrors = 0
 
@@ -38,55 +39,42 @@ class AnthropicUsageService : Disposable {
             UsageUpdateListener::class.java
         )
 
-        // Retry intervals in seconds: 30s, 1m, 2m, 5m (then stays at 5m).
-        private val RETRY_INTERVALS = listOf(30L, 60L, 120L, 300L)
+        // Retry intervals in seconds: 1m, 2m, 5m, 10m (then stays at 10m).
+        private val RETRY_INTERVALS = listOf(60L, 120L, 300L, 600L)
+
+        // The usage endpoint is rate limited, more frequent requests end up with 429.
+        const val MIN_REFRESH_INTERVAL_MINUTES = 10
+
+        internal fun retryDelaySeconds(consecutiveErrors: Int): Long =
+            RETRY_INTERVALS[(consecutiveErrors - 1).coerceIn(0, RETRY_INTERVALS.lastIndex)]
+
+        internal fun refreshDelaySeconds(intervalMinutes: Int): Long =
+            intervalMinutes.coerceAtLeast(MIN_REFRESH_INTERVAL_MINUTES) * 60L
     }
 
     init {
         log.info("AnthropicUsageService initialized")
     }
 
+    /**
+     * Start periodic refresh. Does nothing if it is already running, e.g. when one more project is opened.
+     */
+    @Synchronized
     fun startTracking() {
+        if (refreshJob?.isActive == true) return
         log.info("Starting usage tracking")
-        stopTracking()
-
-        val initialized = initializeApiService()
-        if (!initialized) {
-            log.info("API service not initialized, will retry periodically")
-            isInErrorState = true
-            consecutiveErrors = 1
-        }
 
         refreshJob = scope.launch {
-            // Initial fetch.
-            fetchAndPublishUsage()
-
-            // Periodic refresh with adaptive interval based on error state.
             while (isActive) {
-                val delayMs = if (isInErrorState) {
-                    // Use exponential backoff for retries.
-                    val retryIndex = (consecutiveErrors - 1).coerceIn(0, RETRY_INTERVALS.lastIndex)
-                    RETRY_INTERVALS[retryIndex] * 1000L
-                } else {
-                    settings.refreshIntervalMinutes * 60 * 1000L
-                }
-                delay(delayMs)
-
-                // Re-initialize credentials on each retry when in error state.
-                if (isInErrorState) {
-                    try {
-                        initializeApiService()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        log.warn("Failed to re-initialize API service", e)
-                    }
-                }
                 fetchAndPublishUsage()
+                val delaySeconds = if (isInErrorState) {
+                    retryDelaySeconds(consecutiveErrors)
+                } else {
+                    refreshDelaySeconds(settings.refreshIntervalMinutes)
+                }
+                delay(delaySeconds * 1000L)
             }
         }
-
-        log.info("Usage tracking started with ${settings.refreshIntervalMinutes} minute interval")
     }
 
     /**
@@ -98,6 +86,7 @@ class AnthropicUsageService : Disposable {
             val accessToken = settings.getSecureAccessToken()
             if (accessToken.isNullOrBlank()) {
                 log.info("No manual access token configured")
+                publishError("No access token configured.")
                 return false
             }
             apiService.initializeWithToken(accessToken)
@@ -112,6 +101,7 @@ class AnthropicUsageService : Disposable {
         }
     }
 
+    @Synchronized
     fun stopTracking() {
         log.info("Stopping usage tracking")
         refreshJob?.cancel()
@@ -128,6 +118,13 @@ class AnthropicUsageService : Disposable {
         log.info("Fetching usage data")
 
         try {
+            // Claude Code rotates the token, so read it again before every request.
+            if (!initializeApiService()) {
+                isInErrorState = true
+                consecutiveErrors++
+                return
+            }
+
             val result = apiService.fetchCurrentUsage()
 
             result.onSuccess { usageData ->
@@ -144,7 +141,8 @@ class AnthropicUsageService : Disposable {
                 publishUpdate(usageData)
 
                 // Check if notification needed.
-                if (settings.showNotifications && shouldShowNotification(usageData)) {
+                if (thresholdTracker.crossed(usageData.fiveHourUtilization, settings.notifyAtPercentage) &&
+                    settings.showNotifications) {
                     showUsageWarning(usageData)
                 }
             }
@@ -166,27 +164,21 @@ class AnthropicUsageService : Disposable {
         }
         log.warn("Failed to fetch usage data: $errorMessage", error)
 
-        // Track error state for retry logic.
+        // Track error state for retry logic. Rate limits go straight to the longest pause.
+        val rateLimited = error is ClaudeApiException && error.isRateLimited
         isInErrorState = true
-        consecutiveErrors++
-        val retryIndex = (consecutiveErrors - 1).coerceIn(0, RETRY_INTERVALS.lastIndex)
-        val nextRetrySeconds = RETRY_INTERVALS[retryIndex]
-        log.info("Error state: will retry in ${nextRetrySeconds}s (attempt $consecutiveErrors)")
+        consecutiveErrors = if (rateLimited) RETRY_INTERVALS.size else consecutiveErrors + 1
+        log.info("Error state: will retry in ${retryDelaySeconds(consecutiveErrors)}s (attempt $consecutiveErrors)")
 
-        publishError(errorMessage)
-    }
-
-    private fun shouldShowNotification(data: UsageData): Boolean {
-        val currentPercentage = data.fiveHourUtilization.toInt()
-        val threshold = settings.notifyAtPercentage
-
-        // Only show notification if we've crossed the threshold and haven't notified at this level yet.
-        if (currentPercentage >= threshold && lastNotificationPercentage < threshold) {
-            lastNotificationPercentage = currentPercentage
-            return true
+        // Temporary failures should not hide the last known usage, the tooltip shows its age.
+        val temporary = rateLimited || error is IOException || (error is ClaudeApiException && error.isServerError)
+        val cachedData = cache.get()
+        if (temporary && cachedData != null) {
+            log.info("Showing cached data from ${cachedData.formattedLastUpdate}")
+            publishUpdate(cachedData)
+        } else {
+            publishError(errorMessage)
         }
-
-        return false
     }
 
     private fun publishUpdate(data: UsageData) {
@@ -227,8 +219,6 @@ class AnthropicUsageService : Disposable {
 
     fun forceRefresh() {
         scope.launch {
-            // Re-initialize credentials in case they've changed.
-            initializeApiService()
             fetchAndPublishUsage()
         }
     }
@@ -247,11 +237,10 @@ class AnthropicUsageService : Disposable {
     }
 
     /**
-     * Project listener to start tracking when first project opens.
+     * Starts tracking when the first project opens.
      */
-    class ProjectListener : ProjectManagerListener {
-        @Suppress("DEPRECATION")
-        override fun projectOpened(project: Project) {
+    class StartupActivity : ProjectActivity {
+        override suspend fun execute(project: Project) {
             if (service<AnthropicSettingsState>().enableUsageBar) {
                 service<AnthropicUsageService>().startTracking()
             }

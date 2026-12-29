@@ -1,8 +1,14 @@
 package com.example.anthropic.settings
 
+import com.example.anthropic.ClaudePaths
 import com.example.anthropic.api.AnthropicApiService
+import com.example.anthropic.api.ClaudeApiException
 import com.example.anthropic.api.ClaudeCredentialDiscovery
+import com.example.anthropic.api.CredentialSource
+import com.example.anthropic.api.DiscoveredCredentials
+import com.example.anthropic.services.AnthropicUsageService
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.progress.Task
@@ -46,7 +52,7 @@ class AnthropicSettingsComponent {
 
     init {
         // Set default values.
-        refreshIntervalField.text = "5"
+        refreshIntervalField.text = "10"
         notifyAtPercentageField.text = "90"
 
         // Feature toggles default to checked.
@@ -105,7 +111,7 @@ class AnthropicSettingsComponent {
             .addVerticalGap(10)
             .addComponent(JBLabel("<html><b>Settings</b></html>"))
             .addVerticalGap(5)
-            .addLabeledComponent("Refresh interval (minutes):", refreshIntervalField, 1, false)
+            .addLabeledComponent("Refresh interval (minutes, at least ${AnthropicUsageService.MIN_REFRESH_INTERVAL_MINUTES}):", refreshIntervalField, 1, false)
             .addVerticalGap(10)
             .addComponent(showNotificationsCheckbox)
             .addLabeledComponent("Notify at percentage:", notifyAtPercentageField, 1, false)
@@ -148,18 +154,26 @@ class AnthropicSettingsComponent {
     }
 
     private fun checkOAuthCredentials() {
-        val credentials = credentialDiscovery.discoverAccessToken()
+        autoDiscoveryStatusLabel.text = "Checking..."
+        // Reading the Keychain starts a process, keep it off the UI thread.
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val credentials = credentialDiscovery.discoverAccessToken()
+            ApplicationManager.getApplication().invokeLater({ showCredentials(credentials) }, ModalityState.any())
+        }
+    }
+
+    private fun showCredentials(credentials: DiscoveredCredentials?) {
         if (credentials != null) {
             val sourceStr = when (credentials.source) {
-                com.example.anthropic.api.CredentialSource.FILE -> "~/.claude/.credentials.json"
-                com.example.anthropic.api.CredentialSource.KEYCHAIN -> "macOS Keychain"
-                com.example.anthropic.api.CredentialSource.MANUAL -> "manual"
+                CredentialSource.FILE -> ClaudePaths.credentialsFile.toString()
+                CredentialSource.KEYCHAIN -> "macOS Keychain (${ClaudePaths.configDir})"
+                CredentialSource.MANUAL -> "manual"
             }
             val expiredStr = if (credentials.isExpired()) " (EXPIRED)" else ""
             autoDiscoveryStatusLabel.text = "✓ Found in $sourceStr$expiredStr"
             autoDiscoveryStatusLabel.foreground = if (credentials.isExpired()) Color(255, 165, 0) else Color(0, 128, 0)
         } else {
-            autoDiscoveryStatusLabel.text = "✗ No credentials found"
+            autoDiscoveryStatusLabel.text = "✗ No credentials found for ${ClaudePaths.configDir}"
             autoDiscoveryStatusLabel.foreground = Color(255, 0, 0)
         }
     }
@@ -176,7 +190,7 @@ class AnthropicSettingsComponent {
         val instructionsText = """
             <html>
             <h3>Auto-discovery (Recommended)</h3>
-            <p>If you have Claude Code installed and signed in, credentials will be automatically discovered from macOS Keychain.</p>
+            <p>If you have Claude Code installed and signed in, credentials will be discovered automatically. CLAUDE_CONFIG_DIR is respected.</p>
             <ol>
               <li>Install <a href='https://claude.ai/download'>Claude Code</a></li>
               <li>Sign in with your Claude account</li>
@@ -242,7 +256,7 @@ class AnthropicSettingsComponent {
         }
 
     var refreshInterval: Int
-        get() = refreshIntervalField.text.toIntOrNull() ?: 5
+        get() = refreshIntervalField.text.toIntOrNull() ?: 10
         set(value) {
             refreshIntervalField.text = value.toString()
         }
@@ -266,10 +280,7 @@ class AnthropicSettingsComponent {
             return
         }
 
-        if (!useManualToken && credentialDiscovery.discoverAccessToken() == null) {
-            setStatus("No credentials found. Install Claude Code and sign in.", StatusType.ERROR)
-            return
-        }
+        val manualToken = accessToken.takeIf { useManualToken }
 
         testConnectionButton.isEnabled = false
         setStatus("Testing connection...", StatusType.INFO)
@@ -286,10 +297,11 @@ class AnthropicSettingsComponent {
 
                 val apiService = AnthropicApiService()
 
-                if (useManualToken) {
-                    apiService.initializeWithToken(accessToken!!)
-                } else {
-                    apiService.initializeWithAutoDiscovery()
+                if (manualToken != null) {
+                    apiService.initializeWithToken(manualToken)
+                } else if (!apiService.initializeWithAutoDiscovery()) {
+                    errorMessage = "No credentials found. Install Claude Code and sign in."
+                    return
                 }
 
                 val result = runBlocking {
@@ -298,7 +310,8 @@ class AnthropicSettingsComponent {
 
                 success = result.isSuccess
                 if (result.isFailure) {
-                    errorMessage = result.exceptionOrNull()?.message ?: "Unknown error"
+                    val error = result.exceptionOrNull()
+                    errorMessage = (error as? ClaudeApiException)?.getUserMessage() ?: error?.message ?: "Unknown error"
                 }
             }
 

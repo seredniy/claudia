@@ -22,7 +22,7 @@ class AnthropicSettingsState : PersistentStateComponent<AnthropicSettingsState.S
         var enableUsageBar: Boolean = true,
         var enableSendToClaude: Boolean = true,
         var enableMemoryViewer: Boolean = true,
-        var refreshIntervalMinutes: Int = 5,
+        var refreshIntervalMinutes: Int = 10,
         var showNotifications: Boolean = true,
         var notifyAtPercentage: Int = 90,
         var useManualToken: Boolean = false,  // false = auto-discovery, true = manual token

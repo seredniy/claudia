@@ -28,7 +28,7 @@ data class UsagePeriod(
     @SerializedName("utilization")
     val utilization: Double,  // Percentage 0-100
     @SerializedName("resets_at")
-    val resetsAt: String      // ISO 8601 timestamp
+    val resetsAt: String?     // ISO 8601 timestamp, null when the window has not started
 )
 
 /**

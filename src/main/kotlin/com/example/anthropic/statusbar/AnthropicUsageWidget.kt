@@ -9,14 +9,12 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.service
 import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.wm.CustomStatusBarWidget
 import com.intellij.openapi.wm.StatusBar
 import com.intellij.openapi.wm.StatusBarWidget
 import com.intellij.ui.Gray
 import com.intellij.ui.JBColor
 import com.intellij.util.ui.JBUI
-import com.intellij.util.ui.UIUtil
 import java.awt.*
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
@@ -175,7 +173,7 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
     }
 
     private fun buildTooltip(data: UsageData): String {
-        val isDark = UIUtil.isUnderDarcula()
+        val isDark = !JBColor.isBright()
         val barBg = if (isDark) "#555555" else "#cccccc"
 
         fun barColor(pct: Double): String = when {
@@ -246,7 +244,7 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
     }
 
     override fun dispose() {
-        Disposer.dispose(this)
+        // The message bus connection is a child disposable and is closed by the platform.
     }
 
     /**
@@ -284,7 +282,7 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
             val y = insets.top
 
             // Draw background.
-            g2.color = if (UIUtil.isUnderDarcula()) Gray._85 else Gray._200
+            g2.color = if (!JBColor.isBright()) Gray._85 else Gray._200
             g2.fillRoundRect(x, y, width, height, 3, 3)
 
             // Draw filled progress.
@@ -295,11 +293,11 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
             }
 
             // Draw border.
-            g2.color = if (UIUtil.isUnderDarcula()) Gray._70 else Gray._180
+            g2.color = if (!JBColor.isBright()) Gray._70 else Gray._180
             g2.drawRoundRect(x, y, width - 1, height - 1, 3, 3)
 
             // Draw text centered.
-            g2.color = if (UIUtil.isUnderDarcula()) Gray._220 else Gray._50
+            g2.color = if (!JBColor.isBright()) Gray._220 else Gray._50
             g2.font = JBUI.Fonts.toolbarSmallComboBoxFont()
 
             val fontMetrics = g2.fontMetrics

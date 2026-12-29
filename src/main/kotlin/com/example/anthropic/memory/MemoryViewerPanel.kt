@@ -1,5 +1,6 @@
 package com.example.anthropic.memory
 
+import com.example.anthropic.ClaudePaths
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.*
@@ -17,6 +18,7 @@ import java.awt.Component
 import java.awt.Font
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import java.nio.file.Files
 import java.nio.file.Path
 import javax.swing.*
 import javax.swing.tree.DefaultMutableTreeNode
@@ -112,9 +114,7 @@ class MemoryViewerPanel(
             add(object : AnAction("New User Rule", "Create a new user rule file", AllIcons.General.Add) {
                 override fun getActionUpdateThread() = ActionUpdateThread.EDT
                 override fun actionPerformed(e: AnActionEvent) {
-                    val home = System.getProperty("user.home")
-                    val rulesDir = Path.of(home, ".claude", "rules")
-                    createNewRule(MemoryCategory.USER_RULES, rulesDir)
+                    createNewRule(MemoryCategory.USER_RULES, ClaudePaths.rulesDir)
                 }
             })
             add(object : AnAction("New Project Rule", "Create a new project rule file", AllIcons.Nodes.Module) {
@@ -229,6 +229,12 @@ class MemoryViewerPanel(
         val sanitized = name.trim().replace(Regex("[^a-zA-Z0-9_-]"), "-")
         val filePath = baseDir.resolve("$sanitized.md")
 
+        if (Files.exists(filePath)) {
+            openFile(filePath)
+            showStatus("$sanitized.md already exists")
+            return
+        }
+
         service.createFile(filePath, "# $name\n\n")
         Timer(300) {
             ApplicationManager.getApplication().invokeLater {
@@ -285,9 +291,7 @@ class MemoryViewerPanel(
 
             // Add "New rule..." action node for rule categories.
             if (category == MemoryCategory.USER_RULES) {
-                val home = System.getProperty("user.home")
-                val rulesDir = Path.of(home, ".claude", "rules")
-                categoryNode.add(DefaultMutableTreeNode(NewRuleAction(category, rulesDir)))
+                categoryNode.add(DefaultMutableTreeNode(NewRuleAction(category, ClaudePaths.rulesDir)))
             } else if (category == MemoryCategory.PROJECT_RULES) {
                 val projectPath = project.basePath
                 if (projectPath != null) {

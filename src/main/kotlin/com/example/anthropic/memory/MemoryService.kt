@@ -1,5 +1,6 @@
 package com.example.anthropic.memory
 
+import com.example.anthropic.ClaudePaths
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
@@ -29,11 +30,6 @@ class MemoryService(private val project: Project) : Disposable {
 
         fun getInstance(project: Project): MemoryService =
             project.getService(MemoryService::class.java)
-
-        private fun getClaudeHomeDir(): Path {
-            val home = System.getProperty("user.home")
-            return Path.of(home, ".claude")
-        }
     }
 
     init {
@@ -42,22 +38,11 @@ class MemoryService(private val project: Project) : Disposable {
     }
 
     /**
-     * Encode project path to directory name as Claude Code does.
-     * /Users/smidl/Desktop/ccup -> -Users-smidl-Desktop-ccup
-     */
-    private fun encodeProjectPath(projectPath: String): String {
-        return projectPath
-            .replace("\\", "-")
-            .replace("/", "-")
-            .replace(":", "")
-    }
-
-    /**
      * Discover all memory files across all locations.
      */
     private fun discoverMemoryFiles(): List<MemoryFile> {
         val files = mutableListOf<MemoryFile>()
-        val claudeHome = getClaudeHomeDir()
+        val claudeHome = ClaudePaths.configDir
         val projectPath = project.basePath ?: return files
 
         // User Memory: ~/.claude/CLAUDE.md
@@ -140,8 +125,7 @@ class MemoryService(private val project: Project) : Disposable {
         }
 
         // Auto Memory: ~/.claude/projects/{encoded}/memory/*.md
-        val encoded = encodeProjectPath(projectPath)
-        val autoMemoryDir = claudeHome.resolve("projects").resolve(encoded).resolve("memory")
+        val autoMemoryDir = ClaudePaths.projectDir(projectPath).resolve("memory")
         if (autoMemoryDir.exists() && autoMemoryDir.isDirectory()) {
             try {
                 Files.list(autoMemoryDir).use { stream ->
@@ -175,21 +159,21 @@ class MemoryService(private val project: Project) : Disposable {
     fun refresh() {
         ApplicationManager.getApplication().executeOnPooledThread {
             val files = discoverMemoryFiles()
-            ApplicationManager.getApplication().invokeLater {
+            ApplicationManager.getApplication().invokeLater({
                 cachedFiles = files
                 project.messageBus.syncPublisher(MEMORY_CHANGED_TOPIC).onMemoryChanged()
-            }
+            }, project.disposed)
         }
     }
 
     /**
-     * Create a file at the given path with optional initial content.
+     * Create a file at the given path with optional initial content. Never overwrites an existing file.
      */
     fun createFile(path: Path, content: String = "") {
         ApplicationManager.getApplication().executeOnPooledThread {
             try {
                 Files.createDirectories(path.parent)
-                Files.writeString(path, content)
+                Files.writeString(path, content, StandardOpenOption.CREATE_NEW)
                 refresh()
             } catch (e: Exception) {
                 log.warn("Failed to create file $path: ${e.message}", e)
@@ -220,7 +204,7 @@ class MemoryService(private val project: Project) : Disposable {
         watcherThread = thread(isDaemon = true, name = "claude-memory-watcher") {
             try {
                 val watchService = FileSystems.getDefault().newWatchService()
-                val claudeHome = getClaudeHomeDir()
+                val claudeHome = ClaudePaths.configDir
                 val projectPath = project.basePath ?: return@thread
 
                 // Register directories that exist.
@@ -230,9 +214,7 @@ class MemoryService(private val project: Project) : Disposable {
                     Path.of(projectPath).takeIf { it.exists() },
                     Path.of(projectPath, ".claude").takeIf { it.exists() },
                     Path.of(projectPath, ".claude", "rules").takeIf { it.exists() },
-                    claudeHome.resolve("projects")
-                        .resolve(encodeProjectPath(projectPath))
-                        .resolve("memory").takeIf { it.exists() }
+                    ClaudePaths.projectDir(projectPath).resolve("memory").takeIf { it.exists() }
                 )
 
                 for (dir in dirsToWatch) {

@@ -7,7 +7,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.logging.HttpLoggingInterceptor
 import java.util.concurrent.TimeUnit
 
 /**
@@ -32,12 +31,7 @@ class ClaudeOAuthApiClient(
     }
 
     init {
-        val loggingInterceptor = HttpLoggingInterceptor().apply {
-            level = HttpLoggingInterceptor.Level.BASIC
-        }
-
         client = OkHttpClient.Builder()
-            .addInterceptor(loggingInterceptor)
             .connectTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .readTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .writeTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS)
@@ -107,9 +101,9 @@ class ClaudeOAuthApiClient(
                 return result
             }
 
-            // Don't retry on auth errors.
+            // Don't retry on auth errors and rate limits, it only makes them worse.
             val exception = result.exceptionOrNull()
-            if (exception is ClaudeApiException && exception.isUnauthorized) {
+            if (exception is ClaudeApiException && (exception.isUnauthorized || exception.isRateLimited)) {
                 return result
             }
 

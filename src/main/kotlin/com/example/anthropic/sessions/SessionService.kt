@@ -1,25 +1,22 @@
 package com.example.anthropic.sessions
 
+import com.example.anthropic.ClaudePaths
 import com.example.anthropic.sessions.model.SessionEntry
 import com.example.anthropic.sessions.parser.SessionIndexParser
 import com.example.anthropic.sessions.parser.SessionJsonlScanner
+import com.example.anthropic.terminal.ClaudeTerminal
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.util.messages.Topic
-import org.jetbrains.plugins.terminal.TerminalToolWindowFactory
-import org.jetbrains.plugins.terminal.TerminalToolWindowManager
-import org.jetbrains.plugins.terminal.ShellTerminalWidget
 import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardWatchEventKinds
 import java.nio.file.attribute.FileTime
 import java.util.concurrent.ConcurrentHashMap
-import javax.swing.SwingUtilities
 import kotlin.concurrent.thread
 import kotlin.io.path.exists
 import kotlin.io.path.extension
@@ -46,10 +43,7 @@ class SessionService(private val project: Project) : Disposable {
         /**
          * Get the default Claude projects directory.
          */
-        fun getClaudeProjectsDir(): Path {
-            val home = System.getProperty("user.home")
-            return Path.of(home, ".claude", "projects")
-        }
+        fun getClaudeProjectsDir(): Path = ClaudePaths.projectsDir
     }
 
     private val settings: SessionSettings
@@ -68,28 +62,24 @@ class SessionService(private val project: Project) : Disposable {
         watcherThread?.interrupt()
 
         val dir = getSessionsDirectory()
-        if (!dir.exists()) {
-            try {
-                Files.createDirectories(dir)
-            } catch (e: Exception) {
-                log.warn("Cannot create sessions directory: ${e.message}")
-                return
-            }
-        }
-
         watcherThread = thread(isDaemon = true, name = "claude-sessions-watcher") {
             try {
-                val watchService = FileSystems.getDefault().newWatchService()
-                dir.register(
-                    watchService,
-                    StandardWatchEventKinds.ENTRY_CREATE,
-                    StandardWatchEventKinds.ENTRY_MODIFY,
-                    StandardWatchEventKinds.ENTRY_DELETE
-                )
+                // Claude Code creates the directory with the first session of the project.
+                if (!dir.exists()) {
+                    while (!dir.exists()) Thread.sleep(2000)
+                    refresh()
+                }
 
-                while (!Thread.currentThread().isInterrupted) {
-                    val key = watchService.poll(2, java.util.concurrent.TimeUnit.SECONDS)
-                    if (key != null) {
+                FileSystems.getDefault().newWatchService().use { watchService ->
+                    dir.register(
+                        watchService,
+                        StandardWatchEventKinds.ENTRY_CREATE,
+                        StandardWatchEventKinds.ENTRY_MODIFY,
+                        StandardWatchEventKinds.ENTRY_DELETE
+                    )
+
+                    while (!Thread.currentThread().isInterrupted) {
+                        val key = watchService.poll(2, java.util.concurrent.TimeUnit.SECONDS) ?: continue
                         val relevant = key.pollEvents().any { event ->
                             val context = event.context()?.toString() ?: return@any false
                             context == "sessions-index.json" || context.endsWith(".jsonl")
@@ -102,25 +92,12 @@ class SessionService(private val project: Project) : Disposable {
                         }
                     }
                 }
-                watchService.close()
             } catch (e: InterruptedException) {
                 // Watcher stopped or restarted.
             } catch (e: Exception) {
                 log.warn("File watcher error: ${e.message}", e)
             }
         }
-    }
-
-    /**
-     * Encode project path to directory name as Claude Code does.
-     * /Users/smidl/Desktop/ccup -> -Users-smidl-Desktop-ccup
-     * E:\laragon\www\wpforms -> E-laragon-www-wpforms (Windows)
-     */
-    private fun encodeProjectPath(projectPath: String): String {
-        return projectPath
-            .replace("\\", "-")  // Windows backslashes
-            .replace("/", "-")   // Unix forward slashes
-            .replace(":", "")    // Remove Windows drive letter colon
     }
 
     /**
@@ -153,10 +130,8 @@ class SessionService(private val project: Project) : Disposable {
             return Path.of(customDir, "sessions-index.json")
         }
 
-        val home = System.getProperty("user.home")
-        val projectPath = project.basePath ?: return Path.of(home, ".claude", "projects")
-        val encoded = encodeProjectPath(projectPath)
-        return Path.of(home, ".claude", "projects", encoded, "sessions-index.json")
+        val projectPath = project.basePath ?: return ClaudePaths.projectsDir.resolve("sessions-index.json")
+        return ClaudePaths.projectDir(projectPath).resolve("sessions-index.json")
     }
 
     /**
@@ -295,7 +270,8 @@ class SessionService(private val project: Project) : Disposable {
 
         return scannedSessions.map { scanned ->
             val indexed = indexMap[scanned.sessionId]
-            if (indexed?.summary != null) {
+            // Titles from the session file are newer than the index, which current versions no longer write.
+            if (scanned.summary == null && indexed?.summary != null) {
                 scanned.copy(summary = indexed.summary)
             } else {
                 scanned
@@ -315,10 +291,10 @@ class SessionService(private val project: Project) : Disposable {
     fun refresh() {
         ApplicationManager.getApplication().executeOnPooledThread {
             val sessions = loadSessions()
-            ApplicationManager.getApplication().invokeLater {
+            ApplicationManager.getApplication().invokeLater({
                 cachedSessions = sessions
                 project.messageBus.syncPublisher(SESSIONS_CHANGED_TOPIC).onSessionsChanged()
-            }
+            }, project.disposed)
         }
     }
 
@@ -357,10 +333,10 @@ class SessionService(private val project: Project) : Disposable {
                 removeFromIndex(session.sessionId)
                 sessionFileCache.remove(session.sessionId)
                 val sessions = loadSessions()
-                ApplicationManager.getApplication().invokeLater {
+                ApplicationManager.getApplication().invokeLater({
                     cachedSessions = sessions
                     project.messageBus.syncPublisher(SESSIONS_CHANGED_TOPIC).onSessionsChanged()
-                }
+                }, project.disposed)
             } catch (e: Exception) {
                 log.warn("Failed to delete session ${session.sessionId}: ${e.message}", e)
             }
@@ -392,50 +368,12 @@ class SessionService(private val project: Project) : Disposable {
     }
 
     private fun executeInTerminal(command: String, workingDirectory: String? = null) {
-        val toolWindowManager = ToolWindowManager.getInstance(project)
-        val terminalWindow = toolWindowManager.getToolWindow(
-            TerminalToolWindowFactory.TOOL_WINDOW_ID
-        ) ?: return
-
-        terminalWindow.activate({
-            SwingUtilities.invokeLater {
-                try {
-                    val terminalManager = TerminalToolWindowManager.getInstance(project)
-                    val cwd = workingDirectory ?: project.basePath
-                    val widget = terminalManager.createLocalShellWidget(
-                        cwd, "Claude Session"
-                    )
-                    if (widget != null) {
-                        waitAndSendCommand(widget, command, 0)
-                    }
-                } catch (ex: Exception) {
-                    log.warn("Failed to execute in terminal: ${ex.message}", ex)
-                }
-            }
-        }, true, true)
-    }
-
-    /**
-     * Wait for the shell to initialize, then send the command.
-     * Retries up to 20 times with 250ms delay (5 seconds total).
-     */
-    private fun waitAndSendCommand(widget: ShellTerminalWidget, command: String, attempt: Int) {
-        if (attempt >= 20) {
-            log.warn("Terminal did not initialize after ${attempt} attempts")
-            return
-        }
-
-        val starter = widget.terminalStarter
-        if (starter != null) {
-            starter.sendString("${unsetClaudecodePrefix()}$command\n", false)
-        } else {
-            // Shell not ready yet, retry after a short delay.
-            val timer = javax.swing.Timer(250) {
-                waitAndSendCommand(widget, command, attempt + 1)
-            }
-            timer.isRepeats = false
-            timer.start()
-        }
+        ClaudeTerminal.run(
+            project,
+            "${unsetClaudecodePrefix()}$command",
+            workingDirectory ?: project.basePath,
+            "Claude Session"
+        )
     }
 
     /**

@@ -2,7 +2,7 @@ package com.example.anthropic.sessions.ui
 
 import com.example.anthropic.sessions.model.SessionEntry
 import com.example.anthropic.sessions.model.SessionListItem
-import com.intellij.icons.AllIcons
+import com.example.anthropic.ClaudiaIcons
 import com.intellij.ui.JBColor
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
@@ -113,7 +113,7 @@ class SessionCellRenderer(
     ): Component {
         // Title.
         titleLabel.text = value.displayTitle
-        titleLabel.icon = AllIcons.Actions.Run_anything
+        titleLabel.icon = ClaudiaIcons.Sessions
 
         // Subtitle: branch · msgs · date.
         val parts = mutableListOf<String>()

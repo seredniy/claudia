@@ -1,5 +1,6 @@
 package com.example.anthropic.api
 
+import com.example.anthropic.ClaudePaths
 import com.example.anthropic.api.models.UsageData
 import com.example.anthropic.api.models.toUsageData
 import com.intellij.openapi.diagnostic.logger
@@ -64,7 +65,7 @@ class AnthropicApiService {
     fun getDiscoveredCredentialsInfo(): String? {
         val credentials = credentialDiscovery.discoverAccessToken() ?: return null
         val sourceStr = when (credentials.source) {
-            CredentialSource.FILE -> "~/.claude/.credentials.json"
+            CredentialSource.FILE -> ClaudePaths.credentialsFile.toString()
             CredentialSource.KEYCHAIN -> "macOS Keychain"
             CredentialSource.MANUAL -> "manual"
         }
