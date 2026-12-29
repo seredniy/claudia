@@ -131,14 +131,17 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
         panel.toolTipText = "Claude Usage - Click for details"
     }
 
-    private fun updateUI(data: UsageData) {
+    internal val barText: String
+        get() = panel.text
+
+    internal fun updateUI(data: UsageData) {
         val isFiveHour = settings.displayMode == AnthropicSettingsState.UsageDisplayMode.FIVE_HOUR
-        val label = if (isFiveHour) "5h" else "7d"
+        val label = if (isFiveHour) "5h" else listOfNotNull("7d", data.sevenDayModel).joinToString(" ")
         val window = if (isFiveHour) data.fiveHour else data.sevenDay
         if (window == null) {
             panel.updateUsage(0, "$label: no limit", UsageColorLogic.GREEN)
         } else {
-            // Format: "5h: 35% • 2h 15m" / "5h: 35% • 3:15 PM" / "7d: 12%".
+            // Format: "5h: 35% • 2h 15m" / "5h: 35% • 3:15 PM" / "7d: 12%" / "7d Fable: 12%".
             val percentage = window.utilization.toInt()
             val resetTime = when {
                 !isFiveHour -> null
@@ -204,7 +207,7 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
 
         val limits = listOfNotNull(
             data.fiveHour?.let { limit("5-Hour Limit", it, it.timeRemaining) },
-            data.sevenDay?.takeIf { it !in data.models.values }?.let { limit("7-Day Limit", it) }
+            data.sevenDay?.takeIf { data.sevenDayModel == null }?.let { limit("7-Day Limit", it) }
         ) + data.models.map { (model, window) -> limit("${StringUtil.escapeXmlEntities(model)} (7-day)", window) }
 
         val minutesAgo = java.time.Duration.between(data.lastUpdated, Instant.now()).toMinutes()
@@ -240,7 +243,8 @@ class AnthropicUsageWidget(private val project: Project) : CustomStatusBarWidget
      */
     private class CustomProgressPanel : JPanel() {
         private var percentage: Int = 0
-        private var text: String = "Loading..."
+        var text: String = "Loading..."
+            private set
         private var barColor: Color = JBColor.GREEN
         private var timeProgress: Double? = null
 

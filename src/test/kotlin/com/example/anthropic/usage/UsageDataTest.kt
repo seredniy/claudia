@@ -28,6 +28,7 @@ class UsageDataTest {
         assertEquals(UsageWindow(7.0, Instant.parse("2026-12-29T16:10:00Z"), Duration.ofHours(5)), data.fiveHour)
         val week = Instant.parse("2027-01-02T12:00:00Z")
         assertEquals(UsageWindow(17.5, week, Duration.ofDays(7)), data.sevenDay)
+        assertNull(data.sevenDayModel)
         assertEquals(mapOf("Fable" to UsageWindow(40.0, week, Duration.ofDays(7))), data.models)
     }
 
@@ -55,6 +56,7 @@ class UsageDataTest {
         val data = UsageOutputParser.parse("Current week (Opus): 12% used\nCurrent week (Fable): 30% used", now)
         assertNull(data?.fiveHour)
         assertEquals(30.0, data?.sevenDay?.utilization)
+        assertEquals("Fable", data?.sevenDayModel)
     }
 
     @Test

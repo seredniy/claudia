@@ -106,7 +106,7 @@ class AnthropicSettingsComponent {
                 val data = UsageReader.read(ClaudeCli.instance, profile, ClaudeCli.scratchDirectory)
                 val limits = listOfNotNull(
                     data.fiveHour?.let { "5h: ${it.utilization.toInt()}%" },
-                    data.sevenDay?.let { "7d: ${it.utilization.toInt()}%" }
+                    data.sevenDay?.let { "${listOfNotNull("7d", data.sevenDayModel).joinToString(" ")}: ${it.utilization.toInt()}%" }
                 )
                 "✓ ${profile.configDir}: ${limits.joinToString(", ")}" to JBColor(0x008000, 0x50AA50)
             } catch (e: ClaudeCliException) {

@@ -42,11 +42,14 @@ data class UsageWindow(val utilization: Double, val resetsAt: Instant?, val leng
 /**
  * Plan limits of a Claude account. A plan does not have to have every window.
  *
+ * @param sevenDay common weekly limit, or the tightest one of [models] when the plan has no common limit
+ * @param sevenDayModel model that [sevenDay] belongs to, null for the common limit
  * @param models weekly limits of single models by model name
  */
 data class UsageData(
     val fiveHour: UsageWindow?,
     val sevenDay: UsageWindow?,
+    val sevenDayModel: String?,
     val models: Map<String, UsageWindow>,
     val lastUpdated: Instant
 )
