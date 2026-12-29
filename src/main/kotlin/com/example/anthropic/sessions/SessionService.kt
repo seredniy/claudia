@@ -460,19 +460,24 @@ class SessionService(private val project: Project) : Disposable {
     }
 
     private fun executeInTerminal(command: String, workingDirectory: String? = null) {
-        ClaudeTerminal.run(
-            project,
-            ClaudeCommand.build(command, ClaudeCommand.shellOf(shellPath(), SystemInfo.isWindows), projectSettings.profileOverride),
-            workingDirectory ?: project.basePath,
-            "Claude Session"
-        )
+        prepareCommand(command) {
+            ClaudeTerminal.run(project, it, workingDirectory ?: project.basePath, "Claude Session")
+        }
     }
 
-    private fun shellPath(): String = try {
-        org.jetbrains.plugins.terminal.TerminalProjectOptionsProvider.getInstance(project).shellPath
-    } catch (_: Throwable) {
-        ""
+    /** Runs [action] on EDT with the command adapted to the shell of the IDE terminal. */
+    internal fun prepareCommand(command: String, shellPath: () -> String = ::shellPath, action: (String) -> Unit) {
+        val application = ApplicationManager.getApplication()
+        // The IDE may detect the shell on first access, which is forbidden on EDT.
+        application.executeOnPooledThread {
+            val shell = ClaudeCommand.shellOf(shellPath(), SystemInfo.isWindows)
+            val shellCommand = ClaudeCommand.build(command, shell, projectSettings.profileOverride)
+            application.invokeLater({ action(shellCommand) }, project.disposed)
+        }
     }
+
+    private fun shellPath(): String =
+        org.jetbrains.plugins.terminal.TerminalProjectOptionsProvider.getInstance(project).shellPath
 
     override fun dispose() {
         watcherThread?.interrupt()

@@ -27,8 +27,10 @@ import java.awt.image.BufferedImage
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicReference
 import javax.swing.JComponent
 import javax.swing.JList
+import javax.swing.SwingUtilities
 
 /** Runs the plugin inside a headless IDE. */
 class PluginInIdeTest : BasePlatformTestCase() {
@@ -156,6 +158,24 @@ class PluginInIdeTest : BasePlatformTestCase() {
             settings.displayMode = AnthropicSettingsState.UsageDisplayMode.FIVE_HOUR
             Disposer.dispose(widget)
         }
+    }
+
+    fun `test terminal command is built off the UI thread`() {
+        assertTrue(SwingUtilities.isEventDispatchThread())
+        val command = AtomicReference<String>()
+        var shellReadOnEdt = true
+        var actionOnEdt = false
+        SessionService.getInstance(project).prepareCommand("claude", {
+            shellReadOnEdt = SwingUtilities.isEventDispatchThread()
+            "/usr/bin/pwsh"
+        }) {
+            actionOnEdt = SwingUtilities.isEventDispatchThread()
+            command.set(it)
+        }
+        PlatformTestUtil.waitWithEventsDispatching("command is not built", { command.get() != null }, 10)
+        assertFalse("the shell must not be detected on EDT", shellReadOnEdt)
+        assertTrue(actionOnEdt)
+        assertTrue(command.get(), command.get().startsWith("Remove-Item"))
     }
 
     fun `test display settings are saved`() {
